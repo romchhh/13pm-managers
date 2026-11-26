@@ -120,6 +120,12 @@ def parse_webhook(payload: dict) -> list[dict]:
                     continue
                 is_echo = bool(msg.get("is_echo"))
                 text = msg.get("text") or ""
+                # Quick reply: текст кнопки + payload (ORDER_CONFIRM_YES тощо)
+                qr = msg.get("quick_reply") or {}
+                if isinstance(qr, dict) and qr.get("payload"):
+                    payload = str(qr["payload"]).strip()
+                    if payload and payload not in text:
+                        text = f"{text} {payload}".strip() if text else payload
                 attachments = _normalize_attachments(msg.get("attachments"))
                 if not text and not attachments:
                     continue
@@ -134,7 +140,9 @@ def parse_webhook(payload: dict) -> list[dict]:
                     "ts": ts,
                 })
             elif postback:
-                text = postback.get("title") or postback.get("payload") or ""
+                title = (postback.get("title") or "").strip()
+                payload = (postback.get("payload") or "").strip()
+                text = " ".join(x for x in (title, payload) if x).strip()
                 if text and sender:
                     events.append({
                         "type": "message",

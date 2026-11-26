@@ -812,5 +812,14 @@ async def privacy():
 
 
 if __name__ == "__main__":
+    import os
     import uvicorn
-    uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=True)
+    # reload=True на проді ламає вебхуки: SQLite WAL → watchfiles → рестарт посеред create_payment
+    reload = os.getenv("UVICORN_RELOAD", "").strip().lower() in {"1", "true", "yes"}
+    uvicorn.run(
+        "main:app",
+        host="0.0.0.0",
+        port=int(os.getenv("PORT", "8000")),
+        reload=reload,
+        reload_excludes=["data/*", "logs/*", ".venv/*", "**/__pycache__/*"] if reload else None,
+    )

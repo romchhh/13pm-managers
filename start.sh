@@ -95,7 +95,8 @@ else
     echo "Порт $PORT уже зайнятий. Звільни його або задай PORT=...." >&2
     exit 1
   fi
-  nohup "$PY" -m uvicorn main:app --host 0.0.0.0 --port "$PORT" >>"$APP_LOG" 2>&1 &
+  # Без --reload: на проді WAL SQLite інакше тригерить безкінечні рестарти.
+  nohup "$PY" -m uvicorn main:app --host 0.0.0.0 --port "$PORT" --proxy-headers --forwarded-allow-ips='*' >>"$APP_LOG" 2>&1 &
   echo $! >"$APP_PID"
   sleep 0.8
   if ! is_running "$APP_PID"; then

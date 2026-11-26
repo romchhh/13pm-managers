@@ -242,11 +242,11 @@ def message_hints(text: str) -> str | None:
             f"У повідомленні згадано розмір {size}: перед твердженням про наявність виклич "
             f"find_products_by_size(size={size!r}) або check_stock."
         )
-    if re.search(r"(беру|замов|оформ|куплю|давай)", t):
+    if re.search(r"(беру|замов|оформ|куплю|давай|оплатити|order_confirm_yes|так\s*✅|^так$)", t):
         hints.append(
-            "Схоже на намір купити: знайди product_id (resolve_products/search_catalog), "
-            "перевір check_stock, якщо can_order — save_draft і веди оформлення. "
-            "Не кажи «немає», якщо check_stock щойно показав can_order=true."
+            "Схоже на підтвердження або намір купити. Якщо в чернетці вже є товар, ПІБ, телефон і доставка — "
+            "одразу create_payment(confirm=true). Інакше: resolve_products/check_stock/save_draft. "
+            "При помилці оплати не викликай handoff_human."
         )
     if re.search(r"(наявн|в наявності|які)", t) and size:
         hints.append("Питання про наявність: відповідай лише з find_products_by_size або check_stock.")
