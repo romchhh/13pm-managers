@@ -143,7 +143,7 @@ async def lifespan(_: FastAPI):
     await meta.close()
 
 
-app = FastAPI(title="Meta Inbox", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="13pm Inbox", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 app.mount("/media", StaticFiles(directory=str(MEDIA_DIR)), name="media")
 

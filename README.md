@@ -1,7 +1,8 @@
-# Meta Inbox — Facebook Messenger + Instagram Direct
+# 13pm Inbox — Facebook Messenger + Instagram Direct
 
-Два агенти (Facebook та Instagram) з заготовленими автовідповідями + адмін-панель у стилі SendPulse-інбоксу:
-усі переписки в одному місці, ручні відповіді, перемикач **🤖 Бот / 👤 Людина** на кожну розмову.
+Інбокс магазину тактичного одягу **13pm tactic** (13pm.com.ua): два агенти (Facebook та Instagram),
+AI-менеджер каталогу / оплати / ТТН + адмін-панель. Усі переписки в одному місці, ручні відповіді,
+перемикач **🤖 Бот / 👤 Людина** на кожну розмову.
 
 **Підключення до Meta (токени, вебхуки, дозволи): [INSTRUCTIONS_META_API.md](INSTRUCTIONS_META_API.md)**
 

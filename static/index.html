@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Inbox Admin</title>
+<title>13pm Inbox</title>
 <link rel="preload" href="/static/fonts/NAMU-Pro.woff2" as="font" type="font/woff2" crossorigin>
 <style>
 @font-face {
@@ -1097,8 +1097,8 @@ textarea.field { min-height: 70px; resize: vertical; line-height: 1.45; }
 
 <div id="login" class="login hidden">
   <form class="login-card" id="loginForm">
-    <h1>Inbox <span>Admin</span></h1>
-    <p>Facebook + Instagram повідомлення в одному місці</p>
+    <h1>13pm <span>Inbox</span></h1>
+    <p>Магазин тактичного одягу 13pm — Messenger і Instagram в одному місці</p>
     <div class="admin-field">
       <label for="user">Логін</label>
       <input class="admin-input" id="user" type="text" autocomplete="username" autofocus required>
@@ -1115,7 +1115,7 @@ textarea.field { min-height: 70px; resize: vertical; line-height: 1.45; }
 <div id="app" class="shell hidden">
   <header class="top">
     <div class="top-inner">
-      <a class="brand" href="/">Inbox <span>Admin</span></a>
+      <a class="brand" href="/">13pm <span>Inbox</span></a>
       <nav class="nav" id="mainNav">
         <a href="/" data-view="inbox">Інбокс<span class="nav-badge hidden" id="inboxBadge">0</span></a>
         <a href="/analytics" data-view="analytics">Аналітика</a>
@@ -1133,7 +1133,7 @@ textarea.field { min-height: 70px; resize: vertical; line-height: 1.45; }
     <div id="viewInbox" class="inbox">
       <aside class="side">
         <div class="side-head">
-          <h2>Розмови</h2>
+          <h2>Розмови 13pm</h2>
           <button class="icon-btn" id="btnSync" title="Синхронізувати з Instagram">↻</button>
         </div>
         <div class="chips" id="chips">
@@ -1147,7 +1147,7 @@ textarea.field { min-height: 70px; resize: vertical; line-height: 1.45; }
       </aside>
 
       <main class="chat">
-        <div class="placeholder" id="placeholder">Оберіть розмову зліва</div>
+        <div class="placeholder" id="placeholder">Оберіть розмову клієнта 13pm зліва</div>
         <div class="chat-head hidden" id="chatHead">
           <button class="icon-btn back" id="btnBack">←</button>
           <div class="avatar-wrap" id="hAvatarWrap">
@@ -1177,7 +1177,7 @@ textarea.field { min-height: 70px; resize: vertical; line-height: 1.45; }
               <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M21.4 11.6 12.1 20.9a5.5 5.5 0 0 1-7.8-7.8l9.9-9.9a3.5 3.5 0 0 1 5 5l-9.9 9.9a1.5 1.5 0 1 1-2.1-2.1l8.5-8.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
             </button>
             <div class="composer-main">
-              <textarea id="text" rows="1" placeholder="Напишіть повідомлення…"></textarea>
+              <textarea id="text" rows="1" placeholder="Відповідь від 13pm…"></textarea>
             </div>
             <button class="admin-btn" id="btnSend" title="Надіслати" aria-label="Надіслати">
               <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4.5 12h15M13 5.5 19.5 12 13 18.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -1194,7 +1194,7 @@ textarea.field { min-height: 70px; resize: vertical; line-height: 1.45; }
 </div>
 
 <dialog id="dlg">
-  <div class="dlg-head"><h3>Автовідповіді</h3><button class="icon-btn" id="dlgClose">✕</button></div>
+  <div class="dlg-head"><h3>Автовідповіді 13pm</h3><button class="icon-btn" id="dlgClose">✕</button></div>
   <div class="dlg-body" id="dlgBody"></div>
   <div class="dlg-foot"><span class="ok" id="dlgOk"></span><button class="btn ghost" id="dlgCancel">Закрити</button><button class="admin-btn" id="dlgSave">Зберегти</button></div>
 </dialog>
@@ -1208,7 +1208,7 @@ const state = {
   tab: 'facebook', view: 'inbox', statsDays: 30, stats: null, connection: null,
   connToast: null, pendingFile: null, pendingThumb: null,
   notifEnabled: localStorage.getItem('inbox_notif') === '1',
-  baseTitle: 'Inbox Admin',
+  baseTitle: '13pm Inbox',
   titleFlash: null,
 };
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -1269,7 +1269,7 @@ function fmtTime(ts) {
 const fmtHM = ts => new Date(ts * 1000).toLocaleTimeString('uk-UA', {hour: '2-digit', minute: '2-digit'});
 const fmtDay = ts => new Date(ts * 1000).toLocaleDateString('uk-UA', {day: 'numeric', month: 'long', year: 'numeric'});
 const chName = ch => ch === 'instagram' ? 'Instagram' : 'Facebook';
-const senderLabel = {bot: 'Бот', operator: '', page: 'З додатку'};
+const senderLabel = {bot: '13pm бот', operator: '', page: '13pm (Meta)'};
 const fmtN = n => new Intl.NumberFormat('uk-UA').format(n || 0);
 
 function ticksHtml(status) {
@@ -1352,10 +1352,10 @@ function setView(view) {
   $('#viewAnalytics').classList.toggle('hidden', view !== 'analytics');
   $('#viewConnection').classList.toggle('hidden', view !== 'connection');
   document.title = ({
-    inbox: 'Inbox Admin',
-    analytics: 'Аналітика — Inbox Admin',
-    connection: 'Підключення — Inbox Admin',
-  })[view] || 'Inbox Admin';
+    inbox: '13pm Inbox',
+    analytics: 'Аналітика — 13pm Inbox',
+    connection: 'Підключення — 13pm Inbox',
+  })[view] || '13pm Inbox';
   if (view === 'analytics') loadAnalytics();
   if (view === 'connection') loadConnection();
 }
@@ -1442,9 +1442,9 @@ function flashTitle(text) {
     clearInterval(state.titleFlash);
     state.titleFlash = null;
     document.title = ({
-      inbox: 'Inbox Admin',
-      analytics: 'Аналітика — Inbox Admin',
-      connection: 'Підключення — Inbox Admin',
+      inbox: '13pm Inbox',
+      analytics: 'Аналітика — 13pm Inbox',
+      connection: 'Підключення — 13pm Inbox',
     })[state.view] || base;
   };
   window.addEventListener('focus', stop, {once: true});
@@ -1495,7 +1495,7 @@ function notifyIncoming(ev) {
   if (activeHere) return;
   pushToast(ev);
   playNotifSound();
-  flashTitle(`${ev.is_new ? 'Новий чат' : 'Нове повідомлення'}: ${ev.title || 'Inbox'}`);
+  flashTitle(`${ev.is_new ? 'Новий чат 13pm' : 'Повідомлення 13pm'}: ${ev.title || 'клієнт'}`);
   if (state.notifEnabled && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
     try {
       const n = new Notification(ev.is_new ? `Новий чат · ${ev.title || ''}` : `${ev.title || 'Клієнт'}`, {
@@ -1751,8 +1751,8 @@ function renderAnalytics(data) {
   const replyTotal = k.bot_replies + k.operator_replies + k.page_replies || 1;
 
   el.innerHTML = `
-    <h1 class="dash-title">Аналітика</h1>
-    <p class="dash-lead">Огляд інбоксу за останні ${data.days} днів — розмови, повідомлення та робота бота.</p>
+    <h1 class="dash-title">Аналітика 13pm</h1>
+    <p class="dash-lead">Огляд інбоксу магазину 13pm за останні ${data.days} днів — розмови, повідомлення та робота бота.</p>
     <div class="dash-toolbar" id="statsDays">
       <button type="button" data-d="7" class="${state.statsDays === 7 ? 'on' : ''}">7 днів</button>
       <button type="button" data-d="30" class="${state.statsDays === 30 ? 'on' : ''}">30 днів</button>
@@ -1896,8 +1896,8 @@ function renderConnection(data) {
     : '';
 
   $('#viewConnection').innerHTML = `
-    <h1 class="dash-title">Підключення Meta</h1>
-    <p class="dash-lead">Токен сторінки, статуси Facebook / Instagram і швидке підключення через Facebook Login.</p>
+    <h1 class="dash-title">Підключення Meta · 13pm</h1>
+    <p class="dash-lead">Канали магазину 13pm: токен сторінки, статуси Facebook / Instagram і швидке підключення через Facebook Login.</p>
     ${toast}
 
     <div class="status-grid">

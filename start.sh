@@ -15,13 +15,23 @@ PORT="${PORT:-8000}"
 WITH_NGROK="${WITH_NGROK:-1}"
 
 pick_python() {
-  if [[ -x "$ROOT/.venv/bin/python" ]]; then
-    echo "$ROOT/.venv/bin/python"
-  elif command -v python3 >/dev/null 2>&1; then
-    command -v python3
-  else
-    command -v python
-  fi
+  local candidates=()
+  [[ -x "$ROOT/.venv/bin/python" ]] && candidates+=("$ROOT/.venv/bin/python")
+  [[ -x /usr/local/bin/python3 ]] && candidates+=(/usr/local/bin/python3)
+  command -v python3 >/dev/null 2>&1 && candidates+=("$(command -v python3)")
+  command -v python >/dev/null 2>&1 && candidates+=("$(command -v python)")
+  local py
+  for py in "${candidates[@]}"; do
+    if "$py" -c "import uvicorn, fastapi" 2>/dev/null; then
+      echo "$py"
+      return 0
+    fi
+  done
+  # fallback: перший існуючий, навіть без залежностей (перевірка нижче)
+  for py in "${candidates[@]}"; do
+    [[ -x "$py" || -n "$(command -v "$py" 2>/dev/null)" ]] && { echo "$py"; return 0; }
+  done
+  return 1
 }
 
 is_running() {

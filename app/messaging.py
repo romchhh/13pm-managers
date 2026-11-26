@@ -105,7 +105,7 @@ def enrich_reply(text: str, draft: dict | None = None) -> tuple[str, list[dict],
     for m in _CATALOG_URL.finditer(t):
         url = m.group(0).rstrip(".,);]")
         if not any(b.get("url") == url for b in buttons):
-            buttons.append({"type": "web_url", "title": "Каталог", "url": url.rstrip("/") or f"{cfg.site_url}/catalog"})
+            buttons.append({"type": "web_url", "title": "Каталог 13pm", "url": url.rstrip("/") or f"{cfg.site_url}/catalog"})
         removed.append(m.group(0))
 
     t = _strip_urls(t, removed)

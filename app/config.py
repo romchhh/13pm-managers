@@ -87,7 +87,7 @@ def load() -> Config:
         dry_run=_flag("DRY_RUN"),
         skip_signature_check=_flag("SKIP_SIGNATURE_CHECK"),
         db_path=db_path,
-        business_name=os.getenv("BUSINESS_NAME", "TeleBots"),
+        business_name=os.getenv("BUSINESS_NAME", "13pm tactic"),
         contact_email=os.getenv("CONTACT_EMAIL", ""),
         site_url=os.getenv("SITE_URL", os.getenv("PUBLIC_URL", "https://13pm.com.ua")).rstrip("/"),
         site_agent_api_key=os.getenv("SITE_AGENT_API_KEY", "").strip(),

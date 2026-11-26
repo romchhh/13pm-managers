@@ -182,7 +182,10 @@ async def sync_catalog() -> dict:
     info_chunks = []
     try:
         store = await shop.fetch_store()
-        info_chunks.append({"ref": "store", "text": "Магазин 13pm tactic. " + str(store)[:3500]})
+        info_chunks.append({
+            "ref": "store",
+            "text": "Це офіційний магазин тактичного одягу 13pm tactic (13pm.com.ua). " + str(store)[:3500],
+        })
         pages = []
         legal = ((store.get("legal") or {}).get("links") or [])
         site_pages = (store.get("pages") or {})

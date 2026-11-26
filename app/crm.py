@@ -24,7 +24,7 @@ async def add_order(draft: dict, *, order_id: str) -> dict:
         "bayer_name": draft.get("name") or "",
         "phone": normalize_phone(draft.get("phone")),
         "delivery": " ".join(filter(None, [draft.get("city_name"), draft.get("warehouse_name")])),
-        "comment": "Meta Inbox",
+        "comment": "13pm Meta Inbox",
     }
     for i, it in enumerate(items):
         form[f"products[{i}][product_id]"] = str(it.get("crm_product_id") or cfg.lp_crm_default_product_id or "1")
