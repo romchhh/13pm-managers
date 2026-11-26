@@ -113,30 +113,100 @@ async def lookup_order(phone: str | None = None, order: str | None = None) -> di
         return {"ok": True, "result": data}
 
 
+def _np_list(payload: Any, key: str) -> list[dict]:
+    if isinstance(payload, list):
+        return [x for x in payload if isinstance(x, dict)]
+    if isinstance(payload, dict):
+        raw = payload.get(key) or payload.get("data") or []
+        if isinstance(raw, list):
+            return [x for x in raw if isinstance(x, dict)]
+    return []
+
+
+async def _np_cities_direct(query: str) -> list[dict]:
+    """Фолбек напряму в API Нової Пошти, якщо сайт повертає порожньо."""
+    if not cfg.nova_api_key or not (query or "").strip():
+        return []
+    body = {
+        "apiKey": cfg.nova_api_key,
+        "modelName": "Address",
+        "calledMethod": "searchSettlements",
+        "methodProperties": {"CityName": query.strip(), "Limit": "10"},
+    }
+    try:
+        async with _client() as c:
+            r = await c.post("https://api.novaposhta.ua/v2.0/json/", json=body)
+            data = r.json() if r.content else {}
+    except httpx.HTTPError:
+        return []
+    out: list[dict] = []
+    for block in data.get("data") or []:
+        for item in (block.get("Addresses") or []) if isinstance(block, dict) else []:
+            if not isinstance(item, dict):
+                continue
+            ref = item.get("DeliveryCity") or item.get("Ref")
+            name = item.get("Present") or item.get("MainDescription") or item.get("SettlementName")
+            if ref and name:
+                out.append({"ref": ref, "name": name})
+    return out[:10]
+
+
 async def np_cities(query: str) -> dict:
+    q = (query or "").strip()
+    if not q:
+        return {"ok": False, "error": "Порожній запит міста", "cities": []}
+    # Сайт 13pm очікує саме ?q=
     async with _client() as c:
         r = await c.get(
             f"{cfg.site_url}/api/nova-poshta/cities",
-            params={"query": query},
+            params={"q": q},
             headers=_headers(),
         )
         data = r.json() if r.content else {}
         if r.status_code >= 400:
-            return {"ok": False, "error": r.text[:300]}
-        return {"ok": True, "cities": data}
+            return {"ok": False, "error": r.text[:300], "cities": []}
+    cities = _np_list(data, "cities")
+    if not cities:
+        cities = await _np_cities_direct(q)
+        if cities:
+            return {"ok": True, "cities": cities, "source": "nova_api"}
+        return {"ok": True, "cities": [], "hint": "Уточни назву міста (наприклад «Київ»)."}
+    return {
+        "ok": True,
+        "cities": [{"ref": c.get("ref"), "name": c.get("name") or c.get("description")} for c in cities if c.get("ref")],
+        "source": "site",
+    }
 
 
-async def np_warehouses(city_ref: str) -> dict:
+async def np_warehouses(city_ref: str, query: str | None = None) -> dict:
+    ref = (city_ref or "").strip()
+    if not ref:
+        return {"ok": False, "error": "Потрібен city_ref", "warehouses": []}
+    params: dict[str, Any] = {"cityRef": ref}
+    if (query or "").strip():
+        params["q"] = query.strip()
     async with _client() as c:
         r = await c.get(
             f"{cfg.site_url}/api/nova-poshta/warehouses",
-            params={"cityRef": city_ref},
+            params=params,
             headers=_headers(),
         )
         data = r.json() if r.content else {}
         if r.status_code >= 400:
-            return {"ok": False, "error": r.text[:300]}
-        return {"ok": True, "warehouses": data}
+            return {"ok": False, "error": r.text[:300], "warehouses": []}
+    warehouses = _np_list(data, "warehouses")
+    return {
+        "ok": True,
+        "warehouses": [
+            {
+                "ref": w.get("ref"),
+                "name": w.get("description") or w.get("name"),
+                "number": w.get("number"),
+            }
+            for w in warehouses[:30]
+            if w.get("ref")
+        ],
+    }
 
 
 def _payment_url(data: Any) -> str | None:

@@ -82,10 +82,7 @@ def enrich_reply(text: str, draft: dict | None = None) -> tuple[str, list[dict],
             buttons.append({"type": "web_url", "title": "Оплатити 💳", "url": pay})
         if pay_in_text:
             removed.append(pay)
-        quick.extend([
-            {"title": "Оплатив ✅", "payload": "CUSTOMER_PAID"},
-            {"title": "Питання", "payload": "CUSTOMER_QUESTION"},
-        ])
+        # Без окремого QR-повідомлення — воно збиває кнопки в чаті.
 
     for m in _PAY_URL.finditer(t):
         url = m.group(0).rstrip(".,);]")
@@ -110,18 +107,20 @@ def enrich_reply(text: str, draft: dict | None = None) -> tuple[str, list[dict],
 
     t = _strip_urls(t, removed)
 
-    if re.search(r"(беру\?|підтвердж|все\s+вірно|оформлю\?)", t, re.I):
-        quick.extend([
-            {"title": "Так ✅", "payload": "ORDER_CONFIRM_YES"},
-            {"title": "Змінити", "payload": "ORDER_CONFIRM_EDIT"},
-        ])
-    elif re.search(r"який\s+(колір|розмір)|обери\s+розмір", t, re.I):
-        quick.extend([
-            {"title": "S", "payload": "SIZE_S"},
-            {"title": "M", "payload": "SIZE_M"},
-            {"title": "L", "payload": "SIZE_L"},
-            {"title": "XL", "payload": "SIZE_XL"},
-        ])
+    # Якщо вже є кнопки-посилання — не додаємо QR (друге повідомлення їх збиває).
+    if not buttons:
+        if re.search(r"(беру\?|підтвердж|все\s+вірно|оформлю\?)", t, re.I):
+            quick.extend([
+                {"title": "Так ✅", "payload": "ORDER_CONFIRM_YES"},
+                {"title": "Змінити", "payload": "ORDER_CONFIRM_EDIT"},
+            ])
+        elif re.search(r"який\s+(колір|розмір)|обери\s+розмір", t, re.I):
+            quick.extend([
+                {"title": "S", "payload": "SIZE_S"},
+                {"title": "M", "payload": "SIZE_M"},
+                {"title": "L", "payload": "SIZE_L"},
+                {"title": "XL", "payload": "SIZE_XL"},
+            ])
 
     return t, normalize_buttons(buttons), normalize_quick_replies(quick)
 

@@ -352,7 +352,8 @@ async def send_rich_message(
             },
         }
         last_mid = await _post_message(channel, recipient_id, msg, state)
-        body_text = ""
+        # Друге повідомлення збиває кнопки/QR у чаті — після template більше нічого не шлемо.
+        return last_mid
 
     if qr or body_text:
         limit, by_bytes = (900, True) if channel == "instagram" else (2000, False)

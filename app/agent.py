@@ -103,7 +103,7 @@ SYSTEM = """Тебе звати Максим. Ти живий менеджер �
 - коротко: зазвичай 1–3 речення, як у переписці, не лекція і не список з десяти пунктів
 - один-два доречні смайлики в повідомленні (😊 👍 🔥), не рядок зі смайлів і не в кожному слові
 - без markdown, зірочок і заголовків
-- одне питання за раз, не анкета з п’яти пунктів
+- коротко; для оформлення замовлення навпаки збери дані одним запитом (див. нижче)
 
 Реакція:
 - на живе повідомлення клієнта спочатку виклич react один раз: love якщо дякують або беруть, like на звичайне, wow на захоплення, haha на жарт
@@ -129,22 +129,26 @@ SYSTEM = """Тебе звати Максим. Ти живий менеджер �
 - якщо клієнт просить посилання на товар — дай короткий текст і виклич send_customer_message з кнопкою web_url
 
 Кнопки (Messenger/Instagram):
-- send_customer_message для посилань (оплата, сторінка товару, каталог) і quick replies (Так/Ні, розміри S–XL)
+- send_customer_message для посилань (оплата, сторінка товару, каталог) і quick replies (Так/Ні, розміри)
+- увесь текст клієнту клади в цей самий виклик; після send_customer_message більше нічого не пиши в цьому ході
 - у тексті не дублюй URL, які вже йдуть кнопкою
-- при питанні «який розмір?» або підтвердженні замовлення — quick replies
-- до 3 кнопок-посилань, до 13 quick replies; title до 20 символів
+- до 3 кнопок; title до 20 символів
+- ніколи не шли друге повідомлення одразу після кнопок — у чаті кнопки зникають
 
 Не по темі (політика, домашні завдання, інші магазини, крипта, особисті теми не про замовлення):
 - прямо скажи, що це не про магазин 13pm, і м’яко поверни до одягу чи замовлення. Не розгортай офтоп.
 
-Замовлення, крок за кроком:
+Замовлення:
 1. Допоможи обрати товар і розмір; check_stock або find_products_by_size.
 2. save_draft лише після can_order=true: product_id, розмір, кількість.
-3. Запитай по черзі: ПІБ, телефон, місто Нової Пошти, відділення. Місто і відділення шукай через np_cities / np_warehouses і теж клади в save_draft.
-4. Коли все зібрано, своїми словами повтори замовлення і запитай «беру?»
-5. Після «так / беріть / оплачую» виклич create_payment і напиши суму текстом без URL — кнопку оплати підставить система.
-6. ТТН через create_ttn лише коли клієнт окремо підтвердив відправку («оформлюй», «можна відправляти») і в чернетці вже є ПІБ, телефон, місто, відділення і товари. Назви номер ТТН.
-7. Якщо просить людину або ти не можеш закрити питання — handoff_human і скажи, що передаєш живому менеджеру.
+3. Дані доставки — ОДНИМ повідомленням, не по одному полю. Попроси клієнта надіслати разом:
+   ПІБ, телефон, місто Нової Пошти, відділення (номер або адреса).
+   Приклад підказки: «Напиши одним повідомленням: ПІБ, телефон, місто і відділення НП».
+4. Коли клієнт прислав блок даних — розпарси, np_cities / np_warehouses, save_draft. Якщо чогось бракує — добери лише відсутнє.
+5. Коли все зібрано, коротко повтори замовлення і запитай «беру?» (можна з quick replies Так/Змінити).
+6. Після підтвердження виклич create_payment — він сам надішле суму з кнопкою оплати; додатковий текст не шли.
+7. ТТН через create_ttn лише коли клієнт окремо підтвердив відправку і в чернетці є ПІБ, телефон, місто, відділення і товари.
+8. Якщо просить людину — handoff_human.
 
 Статус свого чи чужого замовлення дивись через lookup_order за телефоном або номером.
 """
@@ -334,10 +338,13 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "np_warehouses",
-            "description": "Відділення Нової Пошти в місті (city_ref з np_cities).",
+            "description": "Відділення Нової Пошти в місті (city_ref з np_cities). Опційно query — номер або вулиця.",
             "parameters": {
                 "type": "object",
-                "properties": {"city_ref": {"type": "string"}},
+                "properties": {
+                    "city_ref": {"type": "string"},
+                    "query": {"type": "string"},
+                },
                 "required": ["city_ref"],
             },
         },
@@ -492,7 +499,7 @@ async def _create_payment(conv_id: int) -> dict:
         "payment_url": payment_url,
         "amount": amount,
         "invoice_id": invoice_id,
-        "say": "Напиши суму текстом без URL — кнопка Оплатити з’явиться автоматично.",
+        "say": "Після успішного create_payment клієнту вже піде кнопка оплати — додатковий текст не шли.",
     }
 
 
@@ -593,13 +600,23 @@ async def _tool(name: str, args: dict, conv: dict, inbound_mid: str | None) -> d
         if name == "np_cities":
             return await shop.np_cities(args.get("query") or "")
         if name == "np_warehouses":
-            return await shop.np_warehouses(args.get("city_ref") or "")
+            return await shop.np_warehouses(args.get("city_ref") or "", args.get("query"))
         if name == "save_draft":
             return {"ok": True, "draft": _merge_draft(conv_id, args)}
         if name == "create_payment":
             if not args.get("confirm"):
                 return {"ok": False, "error": "Потрібне підтвердження клієнта"}
-            return await _create_payment(conv_id)
+            result = await _create_payment(conv_id)
+            if result.get("ok") and result.get("payment_url"):
+                amount = result.get("amount") or 0
+                sent = await _send_customer_message(
+                    conv,
+                    f"Сума до сплати {amount} грн. Тисни кнопку — оплата через Monobank 💳",
+                    buttons=[{"type": "web_url", "title": "Оплатити 💳", "url": result["payment_url"]}],
+                )
+                result["sent_to_customer"] = bool(sent.get("ok"))
+                result["send"] = sent
+            return result
         if name == "create_ttn":
             if not args.get("confirm"):
                 return {"ok": False, "error": "Клієнт ще не підтвердив відправку"}
@@ -637,6 +654,7 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
     if hint:
         messages.append({"role": "system", "content": hint})
 
+    already_sent = False
     for _ in range(8):
         resp = await client.chat.completions.create(
             model=cfg.openai_model,
@@ -646,6 +664,9 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
         )
         msg = resp.choices[0].message
         if not msg.tool_calls:
+            # Якщо вже слали клієнту кнопки/оплату — друге повідомлення їх зіб’є.
+            if already_sent:
+                return None
             return _plain(msg.content or "") or None
         messages.append({
             "role": "assistant",
@@ -665,9 +686,15 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
             except ValueError:
                 args = {}
             result = await _tool(tc.function.name, args, conv, inbound_mid)
+            if tc.function.name in ("send_customer_message", "create_payment") and result.get("ok"):
+                already_sent = True
+            if result.get("sent_to_customer"):
+                already_sent = True
             messages.append({
                 "role": "tool",
                 "tool_call_id": tc.id,
                 "content": _trim(result),
             })
+    if already_sent:
+        return None
     return "Зараз не можу завершити відповідь. Напишіть, будь ласка, ще раз коротко, що потрібно."
