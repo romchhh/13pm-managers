@@ -7,5 +7,6 @@ data/*.db
 data/*.db-*
 data/media/
 *.log
+logs/
 .idea/
 .vscode/
