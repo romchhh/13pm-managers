@@ -31,7 +31,25 @@ def _plain(text: str) -> str:
     return text.strip()
 
 
-async def _send_photo(conv: dict, url: str, title: str) -> None:
+async def _product_image_urls(product: dict) -> list[str]:
+    urls = [u for u in (product.get("images") or []) if isinstance(u, str) and u.startswith("http")]
+    if urls:
+        return urls
+    try:
+        remote = await shop.product_details(int(product["id"]))
+        prod = (remote.get("product") if isinstance(remote, dict) else None) or {}
+        media = prod.get("media") or {}
+        items = media.get("items") if isinstance(media, dict) else media
+        for it in items or []:
+            u = it.get("url") if isinstance(it, dict) else None
+            if isinstance(u, str) and u.startswith("http"):
+                urls.append(u)
+    except Exception:
+        log.exception("remote images %s", product.get("id"))
+    return urls
+
+
+async def _send_photo(conv: dict, url: str, title: str) -> str:
     fresh = db.get_conversation(conv["id"]) or conv
     msg = db.add_message(
         conv["id"], "out", "bot", "",
@@ -44,9 +62,10 @@ async def _send_photo(conv: dict, url: str, title: str) -> None:
         )
         if msg:
             db.set_message_result(msg["id"], "sent", mid=mid)
-    except Exception:
+        return mid or ""
+    except Exception as e:
         if msg:
-            db.set_message_result(msg["id"], "failed", error="Фото не надіслалось")
+            db.set_message_result(msg["id"], "failed", error=str(e)[:300])
         raise
     finally:
         if _notify:
@@ -123,10 +142,11 @@ SYSTEM = """Тебе звати Максим. Ти живий менеджер �
 
 Фото:
 - фото товару надсилай файлом через send_product_photos, по одному знімку на модель, якщо клієнт не просить більше
-- у текст не вставляй посилання на фото, markdown-картинки і фрази на кшталт «фото на сайті»
-- у тексті лишай назву, ціну, колір і одне питання; сторінку товару — кнопкою send_customer_message, коли просять посилання
-- посилання на оплату Monobank у текст не вставляй — після create_payment напиши лише суму; кнопка «Оплатити» додасться автоматично
-- якщо клієнт просить посилання на товар — дай короткий текст і виклич send_customer_message з кнопкою web_url
+- кажи «скинув фото» ЛИШЕ якщо send_product_photos повернув ok=true і sent не порожній
+- якщо ok=false — чесно скажи, що фото зараз не пішли, і опиши товар текстом (ціна, розміри)
+- у текст не вставляй посилання на фото і markdown-картинки
+- у тексті лишай назву, ціну, колір і одне питання; сторінку товару — кнопкою, коли просять посилання
+- посилання на оплату Monobank у текст не вставляй — create_payment сам надішле кнопку
 
 Кнопки (Messenger/Instagram):
 - send_customer_message для посилань (оплата, сторінка товару, каталог) і quick replies (Так/Ні, розміри)
@@ -150,7 +170,7 @@ SYSTEM = """Тебе звати Максим. Ти живий менеджер �
    Він сам надішле суму з кнопкою оплати; додатковий текст не шли.
 7. Якщо create_payment повернув помилку — НЕ роби handoff_human. Скажи коротко, що оплата зараз не створилась, і запропонуй натиснути «Так» ще раз або написати «оплатити».
 8. ТТН через create_ttn лише коли клієнт окремо підтвердив відправку і в чернетці є ПІБ, телефон, місто, відділення і товари.
-9. handoff_human лише якщо клієнт сам просить людину.
+9. handoff_human лише якщо клієнт сам явно просить живу людину / оператора. Не через технічну помилку.
 
 Статус свого чи чужого замовлення дивись через lookup_order за телефоном або номером.
 """
@@ -521,6 +541,17 @@ async def _tool(name: str, args: dict, conv: dict, inbound_mid: str | None) -> d
             db.set_reaction_by_mid(inbound_mid or "", applied)
             return {"ok": True, "reaction": applied}
         if name == "handoff_human":
+            reason = (args.get("reason") or "").lower()
+            asked = any(
+                w in reason
+                for w in ("просить людину", "хоче оператора", "живелюдин", "живого", "оператор", "менеджера")
+            )
+            if not asked and not args.get("force"):
+                return {
+                    "ok": False,
+                    "mode": "bot",
+                    "error": "Не перемикай на людину через техпомилку. Продовжуй сам або попроси клієнта повторити.",
+                }
             db.set_mode(conv_id, "human")
             return {"ok": True, "mode": "human"}
         if name == "send_customer_message":
@@ -545,23 +576,31 @@ async def _tool(name: str, args: dict, conv: dict, inbound_mid: str | None) -> d
                 if not product:
                     errors.append(f"{pid}: немає в каталозі")
                     continue
-                urls = (product.get("images") or [])[:per]
+                urls = (await _product_image_urls(product))[:per]
                 if not urls:
-                    errors.append(f"{product.get('name')}: немає фото")
+                    errors.append(f"{product.get('name')}: немає фото в каталозі")
                     continue
                 for url in urls:
                     if len(sent) >= 6:
                         break
                     try:
-                        await _send_photo(conv, url, product.get("name") or "Фото")
-                        sent.append({"product_id": pid, "name": product.get("name")})
+                        mid = await _send_photo(conv, url, product.get("name") or "Фото")
+                        sent.append({"product_id": pid, "name": product.get("name"), "mid": mid})
                     except Exception as e:
+                        log.warning("photo fail %s: %s", product.get("name"), e)
                         errors.append(f"{product.get('name')}: {e}")
+            if sent:
+                return {
+                    "ok": True,
+                    "sent": sent,
+                    "errors": errors,
+                    "say": "Фото реально пішли в чат. Тепер коротким текстом назви/ціни/питання. Не пиши «скинув фото», якщо sent порожній.",
+                }
             return {
-                "ok": bool(sent),
-                "sent": sent,
-                "errors": errors,
-                "say": "Фото вже в чаті файлами. Назви, ціни і питання напиши текстом, без посилань на фото.",
+                "ok": False,
+                "sent": [],
+                "errors": errors or ["Не вдалось надіслати жодного фото"],
+                "say": "Фото НЕ надіслались. Не кажи клієнту що скинув фото. Опиши товар текстом.",
             }
         if name == "resolve_products":
             return inventory.resolve_products(args.get("query") or "", 6)

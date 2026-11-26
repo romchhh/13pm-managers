@@ -426,19 +426,49 @@ def json_dumps_attachment(att_type: str) -> str:
     return json.dumps({"attachment": {"type": att_type, "payload": {"is_reusable": True}}})
 
 
+def _image_to_jpeg(content: bytes, ctype: str) -> tuple[bytes, str, str]:
+    """Meta стабільніше їсть JPEG, ніж webp — конвертуємо коли можна."""
+    ctype = (ctype or "image/jpeg").split(";")[0].strip().lower()
+    if ctype in {"image/jpeg", "image/jpg"}:
+        return content, "image/jpeg", ".jpg"
+    try:
+        import io
+        from PIL import Image
+        im = Image.open(io.BytesIO(content))
+        if im.mode in ("RGBA", "P", "LA"):
+            im = im.convert("RGB")
+        elif im.mode != "RGB":
+            im = im.convert("RGB")
+        buf = io.BytesIO()
+        im.save(buf, format="JPEG", quality=88, optimize=True)
+        return buf.getvalue(), "image/jpeg", ".jpg"
+    except Exception:
+        ext = {"image/webp": ".webp", "image/png": ".png", "image/gif": ".gif"}.get(ctype, ".jpg")
+        return content, ctype if ctype.startswith("image/") else "image/jpeg", ext
+
+
 async def send_remote_image(channel: str, recipient_id: str, image_url: str, last_user_ts: int | None) -> str | None:
     """Завантажує фото з сайту і надсилає його файлом, не посиланням."""
-    r = await client().get(image_url, follow_redirects=True)
+    try:
+        r = await client().get(
+            image_url,
+            follow_redirects=True,
+            headers={"Accept": "image/*,*/*", "User-Agent": "13pm-inbox/1.0"},
+            timeout=httpx.Timeout(45.0, connect=10.0),
+        )
+    except httpx.HTTPError as e:
+        raise MetaError(f"Фото не завантажилось: {e}") from e
     if r.status_code >= 400 or not r.content:
         raise MetaError(f"Фото не завантажилось ({r.status_code})")
     if len(r.content) > 8 * 1024 * 1024:
         raise MetaError("Фото завелике")
     ctype = (r.headers.get("content-type") or "image/jpeg").split(";")[0].strip().lower()
-    if not ctype.startswith("image/"):
-        ctype = "image/jpeg"
-    ext = {"image/webp": ".webp", "image/png": ".png", "image/gif": ".gif"}.get(ctype, ".jpg")
-    att_id, att_type = await upload_attachment(channel, r.content, f"photo{ext}", ctype)
-    return await send_attachment(channel, recipient_id, att_id, att_type, last_user_ts)
+    data, ctype, ext = _image_to_jpeg(r.content, ctype)
+    att_id, att_type = await upload_attachment(channel, data, f"photo{ext}", ctype)
+    mid = await send_attachment(channel, recipient_id, att_id, att_type, last_user_ts)
+    if not mid:
+        raise MetaError("Meta не повернула message_id для фото")
+    return mid
 
 
 async def send_attachment(channel: str, recipient_id: str, attachment_id: str, att_type: str,

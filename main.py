@@ -281,8 +281,13 @@ async def handle_event(ev: dict) -> None:
             asyncio.create_task(refresh_profile(conv))
 
         settings = db.get_settings()
-        if conv["mode"] == "bot" and settings["auto_reply_enabled"] and (ev.get("text") or "").strip():
-            await auto_reply(conv, ev["text"], settings)
+        fresh = db.get_conversation(conv["id"]) or conv
+        if fresh.get("mode") != "bot":
+            log.info("Авто відповідь пропущена: mode=%s conv=%s", fresh.get("mode"), fresh.get("id"))
+        elif not settings["auto_reply_enabled"]:
+            log.info("Авто відповідь вимкнена в налаштуваннях")
+        elif (ev.get("text") or "").strip():
+            await auto_reply(fresh, ev["text"], settings)
     except Exception:
         log.exception("Помилка обробки події %s", ev)
 
