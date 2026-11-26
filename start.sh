@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Запуск Meta Inbox у фоні: uvicorn (+ ngrok, якщо є).
+# Запуск Meta Inbox у фоні: uvicorn. Ngrok вимкнено за замовчуванням (на VPS уже є проксі).
+# Локально з тунелем: WITH_NGROK=1 ./start.sh
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
@@ -12,7 +13,7 @@ NGROK_PID="$PID_DIR/ngrok.pid"
 APP_LOG="$PID_DIR/app.log"
 NGROK_LOG="$PID_DIR/ngrok.log"
 PORT="${PORT:-8000}"
-WITH_NGROK="${WITH_NGROK:-1}"
+WITH_NGROK="${WITH_NGROK:-0}"
 
 pick_python() {
   local candidates=()
