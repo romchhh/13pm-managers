@@ -16,13 +16,20 @@ WITH_NGROK="${WITH_NGROK:-1}"
 
 pick_python() {
   local candidates=()
-  [[ -x "$ROOT/.venv/bin/python" ]] && candidates+=("$ROOT/.venv/bin/python")
+  # Явно: PYTHON=/path/to/python ./start.sh
+  [[ -n "${PYTHON:-}" ]] && candidates+=("$PYTHON")
+  # Типові venv на сервері (у тебе — myenv)
+  for venv in myenv .venv venv env; do
+    [[ -x "$ROOT/$venv/bin/python" ]] && candidates+=("$ROOT/$venv/bin/python")
+    [[ -x "$ROOT/$venv/bin/python3" ]] && candidates+=("$ROOT/$venv/bin/python3")
+  done
   [[ -x /usr/local/bin/python3 ]] && candidates+=(/usr/local/bin/python3)
   command -v python3 >/dev/null 2>&1 && candidates+=("$(command -v python3)")
   command -v python >/dev/null 2>&1 && candidates+=("$(command -v python)")
   local py
   for py in "${candidates[@]}"; do
-    if "$py" -c "import uvicorn, fastapi" 2>/dev/null; then
+    if [[ -x "$py" || -n "$(command -v "$py" 2>/dev/null)" ]] && \
+       "$py" -c "import uvicorn, fastapi" 2>/dev/null; then
       echo "$py"
       return 0
     fi
