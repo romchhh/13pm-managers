@@ -1,0 +1,270 @@
+"""Наявність товарів: розміри, пошук, узгоджена відповідь для агента."""
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from . import db, shop
+
+_SIZE_RE = re.compile(
+    r"(?:\b|розмір[у]?\s*)(?P<s>"
+    r"3xl|4xl|2xl|xxl|xl|xs|s|m|l"
+    r"|х{0,2}л|хл|ххл|с|м"
+    r")\b",
+    re.I,
+)
+_CYR_TO_LAT = {"Х": "X", "х": "x", "Л": "L", "л": "l", "С": "S", "с": "s", "М": "M", "м": "m"}
+_ALIAS = (
+    (r"bravo|браво", "bravo"),
+    (r"delta|дельта", "delta"),
+    (r"alpha|альфа|альфа", "alpha"),
+    (r"штан", "штан"),
+    (r"курт", "курт"),
+)
+
+
+def normalize_size(size: str | None) -> str | None:
+    if not size:
+        return None
+    s = (size or "").strip()
+    for a, b in _CYR_TO_LAT.items():
+        s = s.replace(a, b)
+    s = s.upper().replace(" ", "")
+    mapping = {
+        "ХL": "XL", "ХХL": "XXL", "ХХХL": "3XL",
+        "XL": "XL", "XXL": "XXL", "2XL": "2XL", "3XL": "3XL", "4XL": "4XL",
+        "XS": "XS", "S": "S", "M": "M", "L": "L",
+    }
+    return mapping.get(s, s)
+
+
+def extract_size(text: str) -> str | None:
+    m = _SIZE_RE.search(text or "")
+    if not m:
+        return None
+    return normalize_size(m.group("s"))
+
+
+def _sizes_in_stock(product: dict) -> list[dict]:
+    out = []
+    for s in product.get("sizes") or []:
+        label = normalize_size(str(s.get("label") or ""))
+        units = int(s.get("stock") or 0)
+        if label and units > 0:
+            out.append({"size": label, "units": units})
+    return out
+
+
+def _local_size_stock(product_id: int, size: str | None, quantity: int = 1) -> dict | None:
+    product = db.get_catalog_product(product_id)
+    if not product:
+        return None
+    ns = normalize_size(size) if size else None
+    if not ns:
+        total = int(product.get("stock") or 0)
+        return {
+            "ok": True,
+            "product_id": product_id,
+            "name": product.get("name"),
+            "size": None,
+            "available_units": total,
+            "can_order": total >= quantity and bool(product.get("in_stock")),
+            "source": "catalog_feed",
+        }
+    for s in product.get("sizes") or []:
+        if normalize_size(str(s.get("label") or "")) == ns:
+            avail = int(s.get("stock") or 0)
+            return {
+                "ok": True,
+                "product_id": product_id,
+                "name": product.get("name"),
+                "size": ns,
+                "available_units": avail,
+                "can_order": avail >= quantity,
+                "source": "catalog_feed",
+            }
+    return {
+        "ok": True,
+        "product_id": product_id,
+        "name": product.get("name"),
+        "size": ns,
+        "available_units": 0,
+        "can_order": False,
+        "source": "catalog_feed",
+        "note": "Такого розміру немає в сітці цього товару",
+    }
+
+
+def _format_api_stock(product_id: int, size: str | None, quantity: int, payload: dict) -> dict | None:
+    product = db.get_catalog_product(product_id) or {}
+    name = product.get("name") or f"Товар {product_id}"
+    checks = payload.get("stockChecks") if isinstance(payload, dict) else None
+    if not isinstance(checks, list) or not checks:
+        return None
+    row = checks[0]
+    avail = int(row.get("available") or 0)
+    ns = normalize_size(row.get("size") or size)
+    sufficient = bool(row.get("sufficient"))
+    return {
+        "ok": True,
+        "product_id": product_id,
+        "name": name,
+        "size": ns,
+        "available_units": avail,
+        "can_order": sufficient and avail >= quantity,
+        "source": "site_api",
+    }
+
+
+async def check_stock(product_id: int, size: str | None = None, quantity: int = 1) -> dict:
+    """Єдиний формат наявності: спочатку сайт, інакше синхронізований каталог."""
+    quantity = max(1, int(quantity or 1))
+    ns = normalize_size(size) if size else None
+    api = await shop.check_stock(product_id, ns, quantity)
+    if api.get("ok"):
+        parsed = _format_api_stock(product_id, ns, quantity, api.get("stock") or {})
+        if parsed:
+            parsed["sizes_in_stock"] = _sizes_in_stock(db.get_catalog_product(product_id) or {})
+            if parsed["can_order"]:
+                parsed["say"] = "Можна оформлювати — скажи це клієнту і рухайся далі (save_draft)."
+            else:
+                parsed["say"] = "Немає в потрібній кількості — не обіцяй наявність."
+            return parsed
+    local = _local_size_stock(product_id, ns, quantity)
+    if local:
+        local["sizes_in_stock"] = _sizes_in_stock(db.get_catalog_product(product_id) or {})
+        local["api_error"] = api.get("error")
+        return local
+    return {"ok": False, "error": api.get("error") or "Товар не знайдено", "product_id": product_id}
+
+
+def _query_pool(query: str | None) -> list[dict]:
+    q = (query or "").strip()
+    if not q:
+        return [p for p in db.list_catalog() if p.get("in_stock")]
+    pool = db.search_catalog_text(q, 40)
+    if re.search(r"штан", q, re.I):
+        pants = [
+            p for p in pool
+            if re.search(r"штан", p.get("name") or "", re.I)
+            and "комплект" not in (p.get("name") or "").lower()
+        ]
+        if pants:
+            return pants
+    return pool
+
+
+def _resolve_rank(query: str, product: dict) -> tuple:
+    name = (product.get("name") or "").lower()
+    q = query.lower()
+    if name.startswith("штани") and q in name:
+        return (0, len(name))
+    if q in name and "комплект" not in name:
+        return (1, len(name))
+    if "комплект" in name:
+        return (3, len(name))
+    return (2, len(name))
+
+
+def find_products_by_size(size: str, query: str | None = None, limit: int = 12) -> dict:
+    ns = normalize_size(size)
+    if not ns:
+        return {"ok": False, "error": "Не зрозумів розмір"}
+    q = (query or "").strip()
+    pool = _query_pool(q)
+    matches: list[dict] = []
+    for p in pool:
+        for s in p.get("sizes") or []:
+            if normalize_size(str(s.get("label") or "")) != ns:
+                continue
+            avail = int(s.get("stock") or 0)
+            if avail <= 0:
+                break
+            matches.append({
+                "product_id": p["id"],
+                "name": p.get("name"),
+                "price": p.get("price"),
+                "size": ns,
+                "available_units": avail,
+            })
+            break
+    matches.sort(key=lambda x: (-x["available_units"], x.get("name") or ""))
+    return {
+        "ok": True,
+        "size": ns,
+        "query": q or None,
+        "count": len(matches),
+        "products": matches[:limit],
+        "say": "Переліч клієнту тільки ці товари. Не додавай інших без нового пошуку.",
+    }
+
+
+def resolve_products(query: str, limit: int = 6) -> dict:
+    q = (query or "").strip()
+    if not q:
+        return {"ok": False, "error": "Порожній запит"}
+    products = db.search_catalog_text(q, limit * 2)
+    products.sort(key=lambda p: _resolve_rank(q, p))
+    cards = []
+    for p in products[:limit]:
+        cards.append({
+            "product_id": p["id"],
+            "name": p.get("name"),
+            "price": p.get("price"),
+            "in_stock": bool(p.get("in_stock")),
+            "sizes_in_stock": _sizes_in_stock(p),
+        })
+    return {
+        "ok": bool(cards),
+        "products": cards,
+        "say": "Бери product_id звідси для check_stock і save_draft.",
+    }
+
+
+def enrich_product_card(product: dict) -> dict:
+    return {
+        "product_id": product["id"],
+        "name": product.get("name"),
+        "price": product.get("price"),
+        "in_stock": bool(product.get("in_stock")),
+        "photos": len(product.get("images") or []),
+        "sizes_in_stock": _sizes_in_stock(product),
+    }
+
+
+def message_hints(text: str) -> str | None:
+    """Коротка підказка моделі під конкретне повідомлення."""
+    t = (text or "").lower()
+    hints: list[str] = []
+    size = extract_size(text)
+    if size:
+        hints.append(
+            f"У повідомленні згадано розмір {size}: перед твердженням про наявність виклич "
+            f"find_products_by_size(size={size!r}) або check_stock."
+        )
+    if re.search(r"(беру|замов|оформ|куплю|давай)", t):
+        hints.append(
+            "Схоже на намір купити: знайди product_id (resolve_products/search_catalog), "
+            "перевір check_stock, якщо can_order — save_draft і веди оформлення. "
+            "Не кажи «немає», якщо check_stock щойно показав can_order=true."
+        )
+    if re.search(r"(наявн|в наявності|які)", t) and size:
+        hints.append("Питання про наявність: відповідай лише з find_products_by_size або check_stock.")
+    for pattern, _ in _ALIAS:
+        if re.search(pattern, t):
+            hints.append(
+                "Згадано модель — resolve_products за назвою, потім product_details/check_stock. "
+                "Не пиши «немає інформації», якщо resolve_products щось знайшов."
+            )
+            break
+    if not hints:
+        return None
+    hints.append("Не супереч попередній відповіді в чаті без свіжого check_stock.")
+    return " ".join(hints)
+
+
+def product_id_from_chunk_ref(ref: str) -> int | None:
+    try:
+        return int(str(ref).split(":", 1)[0])
+    except (ValueError, IndexError):
+        return None

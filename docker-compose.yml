@@ -1,0 +1,12 @@
+services:
+  inbox:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DB_PATH: /srv/data/inbox.db
+    volumes:
+      - ./data:/srv/data
+    ports:
+      # слухаємо тільки localhost — назовні виставляє nginx з HTTPS
+      - "127.0.0.1:8000:8000"

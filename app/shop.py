@@ -1,0 +1,220 @@
+"""Клієнт публічного API магазину 13pm: каталог, наявність, замовлення, Нова Пошта."""
+from __future__ import annotations
+
+import logging
+import re
+from typing import Any
+
+import httpx
+
+from .config import cfg
+
+log = logging.getLogger("shop")
+
+
+def _client() -> httpx.AsyncClient:
+    return httpx.AsyncClient(timeout=httpx.Timeout(40.0, connect=10.0), follow_redirects=True)
+
+
+def _headers() -> dict[str, str]:
+    h = {"Accept": "application/json"}
+    if cfg.site_agent_api_key:
+        h["Authorization"] = f"Bearer {cfg.site_agent_api_key}"
+    return h
+
+
+def product_url(slug: str | None, product_id: int | None = None) -> str:
+    if slug:
+        return f"{cfg.site_url}/product/{slug}"
+    if product_id:
+        return f"{cfg.site_url}/catalog"
+    return cfg.site_url
+
+
+def normalize_phone(raw: str | None) -> str:
+    digits = re.sub(r"\D", "", raw or "")
+    if digits.startswith("380") and len(digits) >= 12:
+        return digits[:12]
+    if digits.startswith("80") and len(digits) >= 11:
+        return "3" + digits[:11]
+    if digits.startswith("0") and len(digits) >= 10:
+        return "38" + digits[:10]
+    return digits
+
+
+async def fetch_catalog_feed() -> list[dict]:
+    async with _client() as c:
+        r = await c.get(f"{cfg.site_url}/feed/catalog", headers={"Accept": "application/json"})
+        r.raise_for_status()
+        data = r.json()
+    if isinstance(data, dict):
+        items = data.get("products") or data.get("items") or data.get("data") or []
+    else:
+        items = data or []
+    return items if isinstance(items, list) else []
+
+
+async def fetch_store() -> dict:
+    async with _client() as c:
+        r = await c.get(f"{cfg.site_url}/api/store", headers=_headers())
+        r.raise_for_status()
+        return r.json()
+
+
+async def fetch_page_text(path: str) -> str:
+    async with _client() as c:
+        r = await c.get(f"{cfg.site_url}{path}", headers={"Accept": "text/html"})
+        if r.status_code >= 400:
+            return ""
+        html = r.text
+    text = re.sub(r"(?is)<script[^>]*>.*?</script>", " ", html)
+    text = re.sub(r"(?is)<style[^>]*>.*?</style>", " ", text)
+    text = re.sub(r"(?is)<[^>]+>", " ", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    return text[:6000]
+
+
+async def product_details(product_id: int) -> dict:
+    async with _client() as c:
+        r = await c.get(f"{cfg.site_url}/api/products/{product_id}", headers=_headers())
+        if r.status_code >= 400:
+            return {"ok": False, "error": r.text[:300]}
+        return {"ok": True, "product": r.json()}
+
+
+async def check_stock(product_id: int, size: str | None = None, quantity: int = 1) -> dict:
+    params: dict[str, Any] = {"product_id": product_id, "quantity": quantity}
+    if size:
+        params["size"] = size
+    async with _client() as c:
+        r = await c.get(f"{cfg.site_url}/api/products/check-stock", params=params, headers=_headers())
+        data = r.json() if r.content else {}
+        if r.status_code >= 400:
+            return {"ok": False, "error": (data.get("error") if isinstance(data, dict) else None) or r.text[:300]}
+        return {"ok": True, "stock": data}
+
+
+async def lookup_order(phone: str | None = None, order: str | None = None) -> dict:
+    params: dict[str, str] = {}
+    if phone:
+        params["phone"] = normalize_phone(phone)
+    if order:
+        params["order"] = str(order).strip()
+    if cfg.site_agent_api_key:
+        params["key"] = cfg.site_agent_api_key
+    if not params.get("phone") and not params.get("order"):
+        return {"ok": False, "error": "Потрібен телефон або номер замовлення"}
+    async with _client() as c:
+        r = await c.get(f"{cfg.site_url}/api/orders/lookup", params=params, headers=_headers())
+        data = r.json() if r.content else {}
+        if r.status_code >= 400:
+            err = data.get("error") if isinstance(data, dict) else None
+            return {"ok": False, "error": err or r.text[:300]}
+        return {"ok": True, "result": data}
+
+
+async def np_cities(query: str) -> dict:
+    async with _client() as c:
+        r = await c.get(
+            f"{cfg.site_url}/api/nova-poshta/cities",
+            params={"query": query},
+            headers=_headers(),
+        )
+        data = r.json() if r.content else {}
+        if r.status_code >= 400:
+            return {"ok": False, "error": r.text[:300]}
+        return {"ok": True, "cities": data}
+
+
+async def np_warehouses(city_ref: str) -> dict:
+    async with _client() as c:
+        r = await c.get(
+            f"{cfg.site_url}/api/nova-poshta/warehouses",
+            params={"cityRef": city_ref},
+            headers=_headers(),
+        )
+        data = r.json() if r.content else {}
+        if r.status_code >= 400:
+            return {"ok": False, "error": r.text[:300]}
+        return {"ok": True, "warehouses": data}
+
+
+def _payment_url(data: Any) -> str | None:
+    if not isinstance(data, dict):
+        return None
+    for key in ("pageUrl", "paymentUrl", "payment_url", "payUrl", "invoiceUrl", "url", "checkoutUrl"):
+        val = data.get(key)
+        if isinstance(val, str) and val.startswith("http"):
+            return val
+    for nest in ("payment", "invoice", "mono", "order"):
+        found = _payment_url(data.get(nest))
+        if found:
+            return found
+    return None
+
+
+def _crm_id(data: Any) -> str | None:
+    if not isinstance(data, dict):
+        return None
+    for key in ("crm_id", "crmId", "lp_crm_id", "order_id"):
+        if data.get(key):
+            return str(data[key])
+    nested = data.get("crm") or data.get("lp")
+    if isinstance(nested, dict) and nested.get("id"):
+        return str(nested["id"])
+    return None
+
+
+async def create_site_order(payload: dict) -> dict:
+    async with _client() as c:
+        r = await c.post(f"{cfg.site_url}/api/orders", json=payload, headers=_headers())
+        data = r.json() if r.content else {}
+        if r.status_code >= 400:
+            err = None
+            if isinstance(data, dict):
+                err = data.get("error") or data.get("message")
+            return {"ok": False, "status": r.status_code, "error": err or r.text[:400], "raw": data}
+        return {
+            "ok": True,
+            "raw": data,
+            "payment_url": _payment_url(data),
+            "crm_id": _crm_id(data),
+        }
+
+
+async def create_mono_invoice(*, amount_uah: int, reference: str, destination: str, items: list[dict]) -> dict:
+    if not cfg.mono_token:
+        return {"ok": False, "error": "MONO_TOKEN не задано"}
+    basket = []
+    for it in items:
+        qty = int(it.get("quantity") or 1)
+        price = int(it.get("price") or 0)
+        basket.append({
+            "name": (it.get("name") or "Товар")[:120],
+            "qty": qty,
+            "sum": price * 100,
+            "total": price * qty * 100,
+            "unit": "шт.",
+            "code": str(it.get("product_id") or ""),
+        })
+    body = {
+        "amount": max(amount_uah, 1) * 100,
+        "ccy": 980,
+        "merchantPaymInfo": {
+            "reference": reference[:40],
+            "destination": destination[:280],
+            "basketOrder": basket,
+        },
+        "redirectUrl": cfg.site_url + "/",
+    }
+    async with _client() as c:
+        r = await c.post(
+            "https://api.monobank.ua/api/merchant/invoice/create",
+            json=body,
+            headers={"X-Token": cfg.mono_token},
+        )
+        data = r.json() if r.content else {}
+        if r.status_code >= 400 or not data.get("pageUrl"):
+            err = data.get("errText") or data.get("errorDescription") or r.text[:300]
+            return {"ok": False, "error": err}
+        return {"ok": True, "payment_url": data["pageUrl"], "invoice_id": data.get("invoiceId")}

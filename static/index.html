@@ -1,0 +1,2136 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Inbox Admin</title>
+<link rel="preload" href="/static/fonts/NAMU-Pro.woff2" as="font" type="font/woff2" crossorigin>
+<style>
+@font-face {
+  font-family: "NAMU";
+  src:
+    url("/static/fonts/NAMU-Pro.woff2") format("woff2"),
+    url("/static/fonts/NAMU-Pro.woff") format("woff"),
+    local("NAMU Pro"),
+    local("NAMU");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  --bg: #eff1f4;
+  --surface: #ffffff;
+  --text: #111111;
+  --muted: #8b9199;
+  --muted-2: #6e737b;
+  --line: #dfe3e8;
+  --accent: #12b76a;
+  --accent-2: #0e9f5a;
+  --radius-lg: 22px;
+  --radius-md: 22px;
+  --font: "NAMU", "NAMU Pro", Arial, Helvetica, sans-serif;
+  --out: #12b76a;
+  --out-fg: #fff;
+  --bot: #ecfdf3;
+  --bot-fg: #067647;
+  --page: #f3f4f6;
+  --page-fg: #3a3f46;
+  --danger: #b42318;
+  --warn-bg: rgba(18, 183, 106, 0.12);
+  --warn-fg: #067647;
+  --fb: #1877f2;
+  --ig: #d6249f;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; overflow: hidden; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: 14px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+}
+button, input, textarea, select { font: inherit; color: inherit; }
+button { cursor: pointer; }
+.hidden { display: none !important; }
+
+/* channel icons */
+.ch-ico {
+  width: 1em;
+  height: 1em;
+  display: inline-block;
+  vertical-align: -0.15em;
+  flex: none;
+}
+.ch-ico.lg { width: 18px; height: 18px; }
+.chip .ch-ico { margin-right: 6px; }
+.chip.on .ch-ico.facebook { color: var(--fb); }
+.chip.on .ch-ico.instagram { color: var(--ig); }
+.ch-ico.facebook { color: var(--fb); }
+.ch-ico.instagram { color: var(--ig); }
+
+/* login */
+.login {
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background:
+    radial-gradient(ellipse 80% 50% at 50% -10%, rgba(18, 183, 106, 0.12), transparent),
+    var(--bg);
+}
+.login-card {
+  width: min(420px, 100%);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  padding: 28px 24px;
+}
+.login-card h1 { margin: 0 0 6px; font-size: 1.6rem; font-weight: 700; letter-spacing: -0.02em; }
+.login-card h1 span { color: var(--accent); }
+.login-card p { margin: 0 0 22px; color: var(--muted-2); }
+.admin-field { display: grid; gap: 6px; margin-bottom: 14px; }
+.admin-field label { font-size: 0.88rem; color: var(--muted-2); }
+.admin-input, .field {
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: #fff;
+  color: var(--text);
+  padding: 10px 12px;
+  outline: none;
+}
+.admin-input:focus, .field:focus { border-color: var(--accent); }
+.admin-btn, .btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border: none;
+  border-radius: 999px;
+  padding: 10px 18px;
+  background: var(--accent);
+  color: #fff;
+  font-weight: 600;
+}
+.admin-btn:hover, .btn:hover { filter: brightness(0.96); }
+.admin-btn:disabled, .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+.btn.ghost {
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--line);
+}
+.btn.ghost:hover { border-color: var(--accent); filter: none; }
+.err { color: var(--danger); margin: 0 0 12px; font-size: 0.9rem; min-height: 18px; }
+
+/* shell */
+.shell { display: flex; flex-direction: column; height: 100dvh; max-height: 100dvh; overflow: hidden; }
+.top {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  background: rgba(239, 241, 244, 0.92);
+  backdrop-filter: blur(10px);
+  border-bottom: 1px solid var(--line);
+  flex: none;
+}
+.top-inner {
+  max-width: 1440px;
+  margin: 0 auto;
+  padding: 12px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.brand { font-size: 1.15rem; font-weight: 700; letter-spacing: 0.02em; white-space: nowrap; }
+.brand span { color: var(--accent); }
+.nav { display: flex; flex-wrap: wrap; gap: 8px; }
+.nav a {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted-2);
+  font-size: 0.92rem;
+}
+.nav a:hover { color: var(--text); border-color: var(--line); background: var(--surface); }
+.nav a.on { color: var(--text); background: var(--surface); border-color: var(--line); font-weight: 600; }
+.nav a { position: relative; }
+.nav-badge {
+  display: inline-grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+}
+.top-actions { display: flex; gap: 8px; }
+#btnNotif.on { border-color: var(--accent); color: var(--accent); }
+
+/* live toasts */
+#toasts {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 80;
+  display: flex;
+  flex-direction: column-reverse;
+  gap: 8px;
+  max-width: min(360px, calc(100vw - 24px));
+  pointer-events: none;
+}
+.toast {
+  pointer-events: auto;
+  display: grid;
+  grid-template-columns: 28px 1fr auto;
+  gap: 10px;
+  align-items: start;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: 0 10px 28px rgba(17, 17, 17, 0.12);
+  cursor: pointer;
+  animation: toast-in .22s ease-out;
+}
+.toast.new-chat { border-color: rgba(18, 183, 106, 0.45); }
+.toast .t-ico { margin-top: 2px; }
+.toast .t-body { min-width: 0; }
+.toast .t-title {
+  font-weight: 700;
+  font-size: 13px;
+  margin: 0 0 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.toast .t-meta {
+  color: var(--muted);
+  font-size: 11px;
+  margin: 0 0 4px;
+}
+.toast .t-preview {
+  margin: 0;
+  color: var(--muted-2);
+  font-size: 13px;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.toast .t-x {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  width: 24px;
+  height: 24px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.toast .t-x:hover { background: var(--bg); color: var(--text); }
+@keyframes toast-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
+.icon-btn {
+  border: 1px solid var(--line);
+  background: var(--surface);
+  border-radius: 999px;
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+}
+.icon-btn:hover { border-color: var(--accent); }
+
+.body { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+
+/* inbox layout — як Instagram: фіксоване вікно, скрол лише всередині */
+.inbox {
+  display: grid;
+  grid-template-columns: 340px minmax(0, 1fr);
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+}
+.side {
+  background: var(--surface);
+  border-right: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+}
+.side-head {
+  padding: 14px 14px 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.side-head h2 { margin: 0; font-size: 1.05rem; flex: 1; font-weight: 700; }
+.chips { display: flex; gap: 8px; padding: 0 14px 10px; flex-wrap: wrap; }
+.chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 8px 14px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted-2);
+  font-size: 0.92rem;
+}
+.chip:hover { color: var(--text); border-color: var(--line); background: var(--bg); }
+.chip.on { color: var(--text); background: var(--bg); border-color: var(--line); font-weight: 600; }
+.search { padding: 0 14px 12px; }
+.list { overflow: auto; flex: 1 1 0; min-height: 0; overscroll-behavior: contain; }
+.conv {
+  display: flex;
+  gap: 11px;
+  padding: 12px 14px;
+  cursor: pointer;
+}
+.conv:hover { background: rgba(18, 183, 106, 0.04); }
+.conv.active { background: rgba(18, 183, 106, 0.08); box-shadow: inset 3px 0 0 var(--accent); }
+
+.avatar-wrap { position: relative; flex: none; width: 42px; height: 42px; }
+.avatar {
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  font-weight: 700;
+  overflow: hidden;
+  background: #c5cad1;
+}
+.avatar.facebook { background: var(--fb); }
+.avatar.instagram { background: linear-gradient(45deg, #f9a03f, #e1306c 55%, #833ab4); }
+.avatar.has-photo { background: #eee; }
+.avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.avatar-badge {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #fff;
+  border: 2px solid #fff;
+  display: grid;
+  place-items: center;
+  box-shadow: 0 1px 3px rgba(17, 17, 17, 0.15);
+}
+.avatar-badge .ch-ico { width: 12px; height: 12px; }
+.avatar-wrap.sm { width: 36px; height: 36px; }
+.avatar-wrap.sm .avatar { width: 36px; height: 36px; font-size: 13px; }
+.avatar-wrap.sm .avatar-badge { width: 16px; height: 16px; }
+.avatar-wrap.sm .avatar-badge .ch-ico { width: 10px; height: 10px; }
+
+.conv-main { flex: 1; min-width: 0; }
+.row { display: flex; align-items: center; gap: 8px; justify-content: space-between; }
+.row b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 700; display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.row b .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.time { color: var(--muted); font-size: 12px; flex: none; }
+.preview { color: var(--muted-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 13px; }
+.badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(18, 183, 106, 0.12);
+  color: var(--accent);
+  font-size: 0.78rem;
+  font-weight: 600;
+  flex: none;
+}
+.empty { padding: 28px 16px; color: var(--muted); text-align: center; }
+
+.chat {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  max-height: 100%;
+  overflow: hidden;
+  background: var(--bg);
+  position: relative;
+}
+.chat-head {
+  flex: none;
+  z-index: 5;
+  background: rgba(255, 255, 255, 0.92);
+  backdrop-filter: blur(12px);
+  border-bottom: 1px solid var(--line);
+  padding: 12px 16px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.back { display: none; }
+.who { flex: 1; min-width: 0; }
+.who b { display: flex; align-items: center; gap: 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 700; }
+.who b .name { overflow: hidden; text-overflow: ellipsis; }
+.who span { font-size: 12px; color: var(--muted-2); display: inline-flex; align-items: center; gap: 6px; }
+.seg { display: inline-flex; gap: 8px; flex-wrap: wrap; }
+.seg button {
+  border: 1px solid var(--line);
+  background: var(--surface);
+  border-radius: 999px;
+  padding: 8px 14px;
+  font-size: 0.92rem;
+  color: var(--muted-2);
+}
+.seg button.on { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.msgs {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding: 14px 42px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  background:
+    radial-gradient(ellipse 60% 40% at 100% 0%, rgba(18, 183, 106, 0.05), transparent),
+    var(--bg);
+}
+.msgs::before {
+  content: "";
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.day {
+  flex: none;
+  align-self: center;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  margin: 12px 0 8px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.78);
+  border: 1px solid var(--line);
+}
+.msg {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  width: fit-content;
+  max-width: min(420px, 78%);
+  padding: 8px 12px 5px;
+  border-radius: 18px;
+  line-height: 1.35;
+  position: relative;
+  box-shadow: 0 1px 1.5px rgba(17, 17, 17, 0.045);
+}
+.msg + .msg { margin-top: 1px; }
+.msg.in + .msg.out,
+.msg.out + .msg.in,
+.msg.bot + .msg:not(.bot),
+.msg:not(.bot) + .msg.bot { margin-top: 8px; }
+.msg .msg-body {
+  font-size: 14.5px;
+  white-space: pre-wrap;
+  word-wrap: break-word;
+  overflow-wrap: anywhere;
+}
+.msg .msg-meta {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  margin-top: 3px;
+  font-size: 10.5px;
+  opacity: 0.7;
+  line-height: 1;
+  user-select: none;
+}
+.msg .msg-meta .msg-sender {
+  margin-right: auto;
+  opacity: 0.9;
+  font-weight: 600;
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+.msg .msg-ticks {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 1px;
+}
+.msg .msg-ticks svg { width: 15px; height: 11px; display: block; }
+.msg.in {
+  align-self: flex-start;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-bottom-left-radius: 4px;
+  color: var(--text);
+}
+.msg.out {
+  align-self: flex-end;
+  background: var(--out);
+  color: var(--out-fg);
+  border: none;
+  border-bottom-right-radius: 4px;
+}
+.msg.bot {
+  background: var(--bot);
+  color: var(--bot-fg);
+  border: 1px solid rgba(18, 183, 106, 0.16);
+}
+.msg.page {
+  background: #fff;
+  color: var(--page-fg);
+  border: 1px solid var(--line);
+}
+.msg.failed { box-shadow: 0 0 0 1.5px var(--danger); }
+.msg.has-react { margin-bottom: 10px; }
+.msg-react {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: #fff;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0;
+  box-shadow: 0 1px 2px rgba(17, 17, 17, 0.06);
+}
+.msg.in .msg-react { right: -34px; }
+.msg.out .msg-react { left: -34px; }
+.msg:hover .msg-react,
+.msg.react-open .msg-react { opacity: 1; }
+.react-pop {
+  display: none;
+  position: absolute;
+  bottom: calc(100% + 6px);
+  z-index: 4;
+  gap: 2px;
+  padding: 4px;
+  border-radius: 999px;
+  background: #fff;
+  border: 1px solid var(--line);
+  box-shadow: 0 8px 24px rgba(17, 17, 17, 0.12);
+}
+.msg.in .react-pop { left: 0; }
+.msg.out .react-pop { right: 0; }
+.msg.react-open .react-pop { display: flex; }
+.react-opt {
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+.react-opt:hover, .react-opt.on { background: #ecfdf3; }
+.msg-badge {
+  position: absolute;
+  bottom: -9px;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #fff;
+  border: 1px solid var(--line);
+  box-shadow: 0 1px 2px rgba(17, 17, 17, 0.08);
+  font-size: 13px;
+  line-height: 20px;
+  text-align: center;
+}
+.msg.in .msg-badge { right: 10px; }
+.msg.out .msg-badge { left: 10px; }
+.msg-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.msg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 30px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  text-decoration: none;
+  border: 1px solid rgba(18, 183, 106, 0.35);
+  background: #fff;
+  color: var(--accent);
+  box-shadow: 0 1px 2px rgba(17, 17, 17, 0.06);
+}
+.msg.out .msg-btn {
+  background: rgba(255, 255, 255, 0.22);
+  border-color: rgba(255, 255, 255, 0.45);
+  color: #fff;
+}
+.msg-btn.qr, .msg-btn.postback {
+  cursor: default;
+  border-style: dashed;
+  opacity: 0.95;
+}
+.msg .e {
+  color: #ffe0dc;
+  font-weight: 600;
+  opacity: 1;
+  font-size: 11px;
+  margin-top: 4px;
+  white-space: normal;
+}
+.msg.in .e, .msg.page .e, .msg.bot .e { color: var(--danger); }
+.msg.has-media { padding: 4px; gap: 0; }
+.msg.has-media .msg-body {
+  padding: 6px 8px 0;
+}
+.msg.has-media .msg-meta {
+  padding: 2px 8px 4px;
+}
+.msg.has-media.media-only .msg-meta {
+  position: absolute;
+  right: 8px;
+  bottom: 6px;
+  margin: 0;
+  padding: 3px 6px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.45);
+  color: #fff;
+  opacity: 1;
+}
+.msg-media {
+  display: grid;
+  gap: 4px;
+  overflow: hidden;
+  border-radius: 14px;
+}
+.msg-media a { display: block; line-height: 0; }
+.msg-media img, .msg-media video {
+  display: block;
+  width: 100%;
+  max-width: min(280px, 70vw);
+  max-height: 320px;
+  border-radius: 14px;
+  object-fit: cover;
+  background: rgba(0,0,0,.06);
+}
+.msg-media audio { width: min(260px, 70vw); margin: 4px; }
+.msg-file {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(255,255,255,0.18);
+  text-decoration: none;
+  color: inherit;
+  max-width: 280px;
+  line-height: 1.3;
+}
+.msg.in .msg-file, .msg.page .msg-file, .msg.bot .msg-file {
+  background: var(--bg);
+  border: 1px solid var(--line);
+}
+.msg-file-ico {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  background: rgba(255,255,255,0.25);
+  font-size: 16px;
+  flex: none;
+}
+.msg.in .msg-file-ico, .msg.page .msg-file-ico, .msg.bot .msg-file-ico { background: #fff; border: 1px solid var(--line); }
+.msg-file-name {
+  font-weight: 600;
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.msg-file-sub { font-size: 11px; opacity: 0.7; }
+.placeholder {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  place-items: center;
+  color: var(--muted-2);
+  text-align: center;
+  padding: 24px;
+}
+.banner {
+  flex: none;
+  margin: 0 16px 8px;
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+  padding: 10px 12px;
+  border-radius: 12px;
+  font-size: 13px;
+}
+.composer {
+  flex: none;
+  z-index: 5;
+  background: var(--surface);
+  border-top: 1px solid var(--line);
+  padding: 10px 14px 12px;
+  display: grid;
+  gap: 8px;
+}
+.composer-bar {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  min-width: 0;
+  padding: 6px 6px 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 22px;
+  background: var(--bg);
+  transition: border-color .15s, box-shadow .15s;
+}
+.composer-bar:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(18, 183, 106, 0.14);
+  background: #fff;
+}
+.composer-main {
+  flex: 1;
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.attach-preview {
+  display: none;
+  align-items: center;
+  gap: 10px;
+  margin: 0 2px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: #fff;
+}
+.attach-preview.on { display: flex; }
+.attach-preview img {
+  width: 40px;
+  height: 40px;
+  object-fit: cover;
+  border-radius: 10px;
+}
+.attach-preview .ap-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+}
+#btnAttach {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border: 0;
+  background: transparent;
+  color: var(--muted-2);
+  border-radius: 999px;
+}
+#btnAttach:hover {
+  background: rgba(18, 183, 106, 0.1);
+  color: var(--accent-2);
+  border-color: transparent;
+}
+#btnAttach svg { width: 20px; height: 20px; display: block; }
+.composer textarea {
+  width: 100%;
+  resize: none;
+  max-height: 140px;
+  min-height: 36px;
+  padding: 8px 4px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  outline: none;
+  line-height: 1.4;
+  font-size: 14.5px;
+}
+.composer textarea:focus { border-color: transparent; }
+#btnSend {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  min-width: 40px;
+  padding: 0;
+  border-radius: 999px;
+  border: 0;
+  display: grid;
+  place-items: center;
+  background: var(--accent);
+  color: #fff;
+  box-shadow: 0 4px 12px rgba(18, 183, 106, 0.28);
+}
+#btnSend:hover { filter: brightness(0.97); background: var(--accent-2); }
+#btnSend:disabled {
+  opacity: 0.45;
+  box-shadow: none;
+}
+#btnSend svg { width: 18px; height: 18px; display: block; }
+.hint {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  align-items: center;
+  justify-content: center;
+  padding: 0 4px;
+  color: var(--muted);
+  font-size: 11.5px;
+  background: transparent;
+  letter-spacing: 0.01em;
+}
+.hint kbd {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: #fff;
+  color: var(--muted-2);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+/* analytics */
+.dash {
+  flex: 1;
+  overflow: auto;
+  max-width: 1280px;
+  width: 100%;
+  margin: 0 auto;
+  padding: 28px 20px 64px;
+}
+.dash-title {
+  margin: 0 0 8px;
+  font-size: clamp(1.6rem, 2.4vw, 2.2rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+.dash-lead { margin: 0 0 28px; color: var(--muted-2); max-width: 52ch; }
+.dash-toolbar { display: flex; flex-wrap: wrap; gap: 8px; margin: -12px 0 24px; }
+.dash-toolbar button {
+  border: 1px solid var(--line);
+  background: var(--surface);
+  border-radius: 999px;
+  padding: 8px 14px;
+  color: var(--muted-2);
+}
+.dash-toolbar button.on { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.kpi-grid {
+  display: grid;
+  gap: 16px;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  margin-bottom: 24px;
+}
+.kpi {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  padding: 18px 20px;
+  position: relative;
+  overflow: hidden;
+}
+.kpi::after {
+  content: "";
+  position: absolute;
+  inset: auto -20% -40% auto;
+  width: 120px;
+  height: 120px;
+  border-radius: 50%;
+  background: rgba(18, 183, 106, 0.06);
+  pointer-events: none;
+}
+.kpi-label { color: var(--muted); font-size: 0.85rem; margin-bottom: 8px; display: flex; align-items: center; gap: 6px; }
+.kpi-value { font-size: 1.8rem; font-weight: 700; letter-spacing: -0.03em; }
+.kpi-sub { margin-top: 6px; color: var(--muted-2); font-size: 0.82rem; }
+.kpi.fb .kpi-value { color: var(--fb); }
+.kpi.ig .kpi-value { color: var(--ig); }
+.kpi.accent .kpi-value { color: var(--accent); }
+
+.panels { display: grid; gap: 16px; }
+.panel {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  padding: 20px;
+}
+.panel h2 { margin: 0 0 14px; font-size: 1.1rem; }
+.panel-grid {
+  display: grid;
+  gap: 16px;
+}
+@media (min-width: 960px) {
+  .panel-grid-2 { grid-template-columns: 1.4fr 1fr; }
+  .panel-grid-3 { grid-template-columns: 1fr 1fr 1fr; }
+}
+.chart-muted { color: var(--muted); font-size: 0.88rem; margin-bottom: 8px; }
+.bars {
+  display: flex;
+  align-items: flex-end;
+  gap: 5px;
+  height: 160px;
+}
+.bar {
+  flex: 1;
+  min-width: 6px;
+  background: var(--accent);
+  border-radius: 8px 8px 2px 2px;
+  opacity: 0.88;
+  transition: height 0.35s ease, opacity 0.15s;
+}
+.bar:hover { opacity: 1; }
+.bar.in { background: #6e737b; opacity: 0.55; }
+.bar.out { background: var(--accent); }
+.bars-dual { display: flex; align-items: flex-end; gap: 4px; height: 160px; }
+.bar-pair { flex: 1; display: flex; align-items: flex-end; gap: 2px; min-width: 8px; height: 100%; }
+.bar-pair .bar { flex: 1; min-width: 3px; }
+
+.split-bars { display: grid; gap: 14px; }
+.split-row { display: grid; gap: 6px; }
+.split-row-top { display: flex; justify-content: space-between; gap: 8px; font-size: 0.92rem; }
+.split-track {
+  height: 12px;
+  border-radius: 999px;
+  background: var(--bg);
+  overflow: hidden;
+  display: flex;
+}
+.split-fill { height: 100%; }
+.split-fill.fb { background: var(--fb); }
+.split-fill.ig { background: linear-gradient(90deg, #f9a03f, #e1306c 55%, #833ab4); }
+.split-fill.accent { background: var(--accent); }
+.split-fill.muted { background: #c5cad1; }
+
+.stat-list { display: grid; gap: 10px; }
+.stat-item {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: #fff;
+}
+.stat-item b { font-size: 1.05rem; letter-spacing: -0.02em; }
+.stat-item span { color: var(--muted-2); display: inline-flex; align-items: center; gap: 6px; }
+
+.donut-wrap { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; }
+.donut {
+  width: 120px;
+  height: 120px;
+  border-radius: 50%;
+  flex: none;
+  position: relative;
+}
+.donut-hole {
+  position: absolute;
+  inset: 22px;
+  border-radius: 50%;
+  background: var(--surface);
+  display: grid;
+  place-items: center;
+  text-align: center;
+  font-weight: 700;
+  font-size: 1.1rem;
+  letter-spacing: -0.02em;
+}
+.donut-hole small { display: block; font-size: 0.7rem; font-weight: 500; color: var(--muted); }
+.legend { display: grid; gap: 8px; }
+.legend-row { display: flex; align-items: center; gap: 8px; color: var(--muted-2); font-size: 0.9rem; }
+.dot { width: 10px; height: 10px; border-radius: 50%; flex: none; }
+.dot.fb { background: var(--fb); }
+.dot.ig { background: var(--ig); }
+.dot.bot { background: var(--accent); }
+.dot.human { background: #6e737b; }
+.dot.page { background: #c5cad1; }
+
+/* connection */
+.status-grid {
+  display: grid;
+  gap: 16px;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  margin-bottom: 20px;
+}
+.status-card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  padding: 18px 20px;
+}
+.status-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.status-card h3 {
+  margin: 0;
+  font-size: 1.05rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+.pill.on { background: rgba(18, 183, 106, 0.12); color: #0f7a42; }
+.pill.off { background: rgba(180, 35, 24, 0.1); color: #b42318; }
+.pill.warn { background: rgba(18, 183, 106, 0.12); color: #067647; }
+.pill-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.status-meta { color: var(--muted-2); font-size: 0.9rem; line-height: 1.5; }
+.status-meta b { color: var(--text); }
+.conn-actions { display: flex; flex-wrap: wrap; gap: 10px; margin: 0 0 18px; }
+.conn-toast {
+  margin: 0 0 16px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(18, 183, 106, 0.1);
+  font-size: 0.9rem;
+}
+.conn-toast.ok { background: rgba(18, 183, 106, 0.12); color: #0f7a42; }
+.conn-toast.err { background: rgba(180, 35, 24, 0.1); color: #b42318; }
+.conn-form { display: grid; gap: 14px; }
+.conn-form-row {
+  display: grid;
+  gap: 12px;
+}
+@media (min-width: 720px) {
+  .conn-form-row-2 { grid-template-columns: 1fr 1fr; }
+}
+.hint-inline { color: var(--muted); font-size: 0.82rem; margin-top: 4px; }
+.check-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-weight: 600;
+}
+
+/* settings dialog */
+dialog {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  padding: 0;
+  background: var(--surface);
+  color: var(--text);
+  width: min(680px, 94vw);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.22);
+  font-family: var(--font);
+}
+dialog::backdrop { background: rgba(17, 17, 17, 0.45); }
+.dlg-head { display: flex; align-items: center; padding: 16px 20px; border-bottom: 1px solid var(--line); }
+.dlg-head h3 { margin: 0; flex: 1; font-size: 1.15rem; font-weight: 700; }
+.dlg-body { padding: 16px 20px; max-height: 68vh; overflow: auto; display: grid; gap: 14px; }
+.dlg-foot { padding: 14px 20px; border-top: 1px solid var(--line); display: flex; gap: 8px; justify-content: flex-end; align-items: center; }
+.dlg-foot .ok { margin-right: auto; color: var(--muted); font-size: 13px; }
+label.l { display: grid; gap: 6px; font-weight: 600; font-size: 0.88rem; color: var(--muted-2); }
+label.l small { font-weight: 400; color: var(--muted); }
+textarea.field { min-height: 70px; resize: vertical; line-height: 1.45; }
+.toggle { display: flex; align-items: center; gap: 10px; font-weight: 600; }
+
+@media (max-width: 760px) {
+  .inbox { grid-template-columns: 1fr; }
+  .chat { display: none; height: 100%; }
+  .shell.chat-open .side { display: none; }
+  .shell.chat-open .chat { display: flex; }
+  .back { display: grid; }
+  .msg { max-width: 88%; }
+  .top-inner { flex-wrap: wrap; }
+  .nav { order: 3; width: 100%; }
+}
+</style>
+</head>
+<body>
+
+<div id="login" class="login hidden">
+  <form class="login-card" id="loginForm">
+    <h1>Inbox <span>Admin</span></h1>
+    <p>Facebook + Instagram повідомлення в одному місці</p>
+    <div class="admin-field">
+      <label for="user">Логін</label>
+      <input class="admin-input" id="user" type="text" autocomplete="username" autofocus required>
+    </div>
+    <div class="admin-field">
+      <label for="pwd">Пароль</label>
+      <input class="admin-input" id="pwd" type="password" autocomplete="current-password" required>
+    </div>
+    <div class="err" id="loginErr"></div>
+    <button class="admin-btn" style="width:100%">Увійти</button>
+  </form>
+</div>
+
+<div id="app" class="shell hidden">
+  <header class="top">
+    <div class="top-inner">
+      <a class="brand" href="/">Inbox <span>Admin</span></a>
+      <nav class="nav" id="mainNav">
+        <a href="/" data-view="inbox">Інбокс<span class="nav-badge hidden" id="inboxBadge">0</span></a>
+        <a href="/analytics" data-view="analytics">Аналітика</a>
+        <a href="/connection" data-view="connection">Підключення</a>
+      </nav>
+      <div class="top-actions">
+        <button class="icon-btn" id="btnNotif" title="Увімкнути сповіщення браузера">🔔</button>
+        <button class="icon-btn" id="btnSettings" title="Налаштування автовідповідей">⚙</button>
+        <button class="icon-btn" id="btnLogout" title="Вийти">⎋</button>
+      </div>
+    </div>
+  </header>
+
+  <div class="body">
+    <div id="viewInbox" class="inbox">
+      <aside class="side">
+        <div class="side-head">
+          <h2>Розмови</h2>
+          <button class="icon-btn" id="btnSync" title="Синхронізувати з Instagram">↻</button>
+        </div>
+        <div class="chips" id="chips">
+          <button class="chip on" data-f="all">Усі</button>
+          <button class="chip" data-f="facebook"><span data-ico="facebook"></span>Facebook</button>
+          <button class="chip" data-f="instagram"><span data-ico="instagram"></span>Instagram</button>
+          <button class="chip" data-f="unread">Непрочитані</button>
+        </div>
+        <div class="search"><input class="admin-input" id="search" placeholder="Пошук за ім'ям або текстом…"></div>
+        <div class="list" id="list"></div>
+      </aside>
+
+      <main class="chat">
+        <div class="placeholder" id="placeholder">Оберіть розмову зліва</div>
+        <div class="chat-head hidden" id="chatHead">
+          <button class="icon-btn back" id="btnBack">←</button>
+          <div class="avatar-wrap" id="hAvatarWrap">
+            <div class="avatar" id="hAvatar"></div>
+            <div class="avatar-badge" id="hBadge"></div>
+          </div>
+          <div class="who">
+            <b><span class="name" id="hName"></span></b>
+            <span id="hSub"></span>
+          </div>
+          <div class="seg" id="modeSeg">
+            <button data-m="bot">🤖 Бот</button>
+            <button data-m="human">👤 Людина</button>
+          </div>
+        </div>
+        <div class="msgs hidden" id="msgs"></div>
+        <div class="banner hidden" id="banner"></div>
+        <form class="composer hidden" id="composer">
+          <input type="file" id="fileInput" class="hidden" accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.xls,.xlsx,.zip,.txt">
+          <div class="attach-preview" id="attachPreview">
+            <img id="attachThumb" alt="" class="hidden">
+            <div class="ap-name" id="attachName"></div>
+            <button type="button" class="icon-btn" id="attachClear" title="Прибрати">✕</button>
+          </div>
+          <div class="composer-bar">
+            <button type="button" id="btnAttach" title="Прикріпити файл або фото" aria-label="Прикріпити">
+              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M21.4 11.6 12.1 20.9a5.5 5.5 0 0 1-7.8-7.8l9.9-9.9a3.5 3.5 0 0 1 5 5l-9.9 9.9a1.5 1.5 0 1 1-2.1-2.1l8.5-8.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+            <div class="composer-main">
+              <textarea id="text" rows="1" placeholder="Напишіть повідомлення…"></textarea>
+            </div>
+            <button class="admin-btn" id="btnSend" title="Надіслати" aria-label="Надіслати">
+              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4.5 12h15M13 5.5 19.5 12 13 18.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+          </div>
+          <div class="hint" id="hint"><kbd>Enter</kbd> надіслати · <kbd>Shift + Enter</kbd> новий рядок</div>
+        </form>
+      </main>
+    </div>
+
+    <div id="viewAnalytics" class="dash hidden"></div>
+    <div id="viewConnection" class="dash hidden"></div>
+  </div>
+</div>
+
+<dialog id="dlg">
+  <div class="dlg-head"><h3>Автовідповіді</h3><button class="icon-btn" id="dlgClose">✕</button></div>
+  <div class="dlg-body" id="dlgBody"></div>
+  <div class="dlg-foot"><span class="ok" id="dlgOk"></span><button class="btn ghost" id="dlgCancel">Закрити</button><button class="admin-btn" id="dlgSave">Зберегти</button></div>
+</dialog>
+
+<div id="toasts" aria-live="polite"></div>
+
+<script>
+const $ = s => document.querySelector(s);
+const state = {
+  convs: [], active: null, filter: 'all', q: '', settings: null, es: null,
+  tab: 'facebook', view: 'inbox', statsDays: 30, stats: null, connection: null,
+  connToast: null, pendingFile: null, pendingThumb: null,
+  notifEnabled: localStorage.getItem('inbox_notif') === '1',
+  baseTitle: 'Inbox Admin',
+  titleFlash: null,
+};
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+const ICO = {
+  facebook: `<svg class="ch-ico facebook" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M24 12.073C24 5.446 18.627.073 12 .073S0 5.446 0 12.073C0 18.063 4.388 23.027 10.125 23.927v-8.385H7.078v-3.47h3.047V9.43c0-3.007 1.792-4.669 4.533-4.669 1.312 0 2.686.235 2.686.235v2.953H15.83c-1.491 0-1.956.925-1.956 1.874v2.25h3.328l-.532 3.47h-2.796v8.385C19.612 23.027 24 18.062 24 12.073z"/></svg>`,
+  instagram: `<svg class="ch-ico instagram" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 2.163c3.204 0 3.584.012 4.85.07 3.252.148 4.771 1.691 4.919 4.919.058 1.265.069 1.645.069 4.849 0 3.205-.012 3.584-.069 4.849-.149 3.225-1.664 4.771-4.919 4.919-1.266.058-1.644.07-4.85.07-3.204 0-3.584-.012-4.849-.07-3.26-.149-4.771-1.699-4.919-4.92-.058-1.265-.07-1.644-.07-4.849 0-3.204.013-3.583.07-4.849.149-3.227 1.664-4.771 4.919-4.919 1.266-.057 1.645-.069 4.849-.069zM12 0C8.741 0 8.333.014 7.053.072 2.695.272.273 2.69.073 7.052.014 8.333 0 8.741 0 12c0 3.259.014 3.668.072 4.948.2 4.358 2.618 6.78 6.98 6.98C8.333 23.986 8.741 24 12 24c3.259 0 3.668-.014 4.948-.072 4.354-.2 6.782-2.618 6.979-6.98.059-1.28.073-1.689.073-4.948 0-3.259-.014-3.667-.072-4.947-.196-4.354-2.617-6.78-6.979-6.98C15.668.014 15.259 0 12 0zm0 5.838a6.162 6.162 0 100 12.324 6.162 6.162 0 000-12.324zM12 16a4 4 0 110-8 4 4 0 010 8zm6.406-11.845a1.44 1.44 0 100 2.881 1.44 1.44 0 000-2.881z"/></svg>`,
+};
+
+function chIcon(ch, cls = '') {
+  const svg = ICO[ch] || '';
+  return cls ? svg.replace('class="ch-ico', `class="ch-ico ${cls}`) : svg;
+}
+function avatarInner(c) {
+  if (c.avatar_url) {
+    return `<div class="avatar has-photo ${c.channel}"><img src="${esc(c.avatar_url)}" alt="" referrerpolicy="no-referrer"></div>`;
+  }
+  return `<div class="avatar ${c.channel}">${esc(initial(c))}</div>`;
+}
+function avatarBlock(c, size = '') {
+  return `<div class="avatar-wrap ${size}">
+    ${avatarInner(c)}
+    <div class="avatar-badge">${chIcon(c.channel)}</div>
+  </div>`;
+}
+function setHeaderAvatar(c) {
+  $('#hAvatarWrap').innerHTML =
+    `${avatarInner(c)}<div class="avatar-badge" id="hBadge">${chIcon(c.channel)}</div>`;
+}
+
+document.querySelectorAll('[data-ico]').forEach(el => {
+  el.outerHTML = chIcon(el.dataset.ico);
+});
+
+async function api(path, opts = {}) {
+  const r = await fetch('/api' + path, {
+    method: opts.method || 'GET',
+    headers: {'Content-Type': 'application/json'},
+    credentials: 'same-origin',
+    body: opts.body ? JSON.stringify(opts.body) : undefined,
+  });
+  if (r.status === 401) { showLogin(); throw new Error('auth'); }
+  if (!r.ok) {
+    let m = r.statusText;
+    try { m = (await r.json()).detail || m; } catch {}
+    throw new Error(m);
+  }
+  return r.json();
+}
+
+const title = c => c.name || (c.username ? '@' + c.username : 'Користувач …' + String(c.external_id).slice(-4));
+const initial = c => (title(c).replace(/^@/, '')[0] || '?').toUpperCase();
+function fmtTime(ts) {
+  const d = new Date(ts * 1000), n = new Date();
+  if (d.toDateString() === n.toDateString()) return d.toLocaleTimeString('uk-UA', {hour: '2-digit', minute: '2-digit'});
+  return d.toLocaleDateString('uk-UA', {day: '2-digit', month: '2-digit'});
+}
+const fmtHM = ts => new Date(ts * 1000).toLocaleTimeString('uk-UA', {hour: '2-digit', minute: '2-digit'});
+const fmtDay = ts => new Date(ts * 1000).toLocaleDateString('uk-UA', {day: 'numeric', month: 'long', year: 'numeric'});
+const chName = ch => ch === 'instagram' ? 'Instagram' : 'Facebook';
+const senderLabel = {bot: 'Бот', operator: '', page: 'З додатку'};
+const fmtN = n => new Intl.NumberFormat('uk-UA').format(n || 0);
+
+function ticksHtml(status) {
+  // одна сіра / дві сірі / дві сині як у Telegram
+  const single = `<svg viewBox="0 0 16 11" aria-hidden="true"><path d="M14.3 1.1 5.7 9.7 1.7 5.7" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+  const double = `<svg viewBox="0 0 22 11" aria-hidden="true"><path d="M11.8 1.1 3.2 9.7-.5 5.9" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/><path d="M20.8 1.1 12.2 9.7 8.5 6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+  if (status === 'pending') return `<span class="msg-ticks" title="Надсилається…">⌛</span>`;
+  if (status === 'failed') return `<span class="msg-ticks" title="Не доставлено" style="color:#ffe0dc">!</span>`;
+  if (status === 'seen') return `<span class="msg-ticks" title="Переглянуто" style="color:#7ad3ff">${double}</span>`;
+  if (status === 'delivered') return `<span class="msg-ticks" title="Доставлено">${double}</span>`;
+  return `<span class="msg-ticks" title="Надіслано">${single}</span>`;
+}
+
+const REACTIONS = {love: '❤️', like: '👍', haha: '😂', wow: '😮', sad: '😢', angry: '😠'};
+function reactionChoices(channel) {
+  return channel === 'instagram' ? ['love'] : ['love', 'like', 'haha', 'wow', 'sad', 'angry'];
+}
+function reactionHtml(m) {
+  if (!m.mid) return '';
+  const current = REACTIONS[m.reaction] || '';
+  const opts = reactionChoices(state.active && state.active.channel).map(key =>
+    `<button type="button" class="react-opt${m.reaction === key ? ' on' : ''}" data-react="${key}" title="${key === 'love' && state.active && state.active.channel === 'instagram' ? 'В Instagram доступне лише сердечко' : ''}">${REACTIONS[key]}</button>`
+  ).join('');
+  const badge = current ? `<span class="msg-badge" title="Зняти реакцію">${current}</span>` : '';
+  return `<button type="button" class="msg-react" title="Реакція" aria-label="Реакція">☺</button><div class="react-pop">${opts}</div>${badge}`;
+}
+
+function buttonsHtml(attachments) {
+  const ia = (attachments || []).find(a => a.type === 'interactive');
+  if (!ia) return '';
+  let html = '<div class="msg-buttons">';
+  (ia.buttons || []).forEach(b => {
+    const label = esc(b.title || 'Відкрити');
+    if (b.url) {
+      html += `<a class="msg-btn" href="${esc(b.url)}" target="_blank" rel="noopener">${label}</a>`;
+    } else {
+      html += `<span class="msg-btn postback">${label}</span>`;
+    }
+  });
+  (ia.quick_replies || []).forEach(q => {
+    html += `<span class="msg-btn qr">${esc(q.title)}</span>`;
+  });
+  return html + '</div>';
+}
+
+function mediaHtml(attachments) {
+  if (!attachments || !attachments.length) return '';
+  return `<div class="msg-media">${attachments.map(a => {
+    const url = a.url || '';
+    const name = esc(a.name || a.type || 'Файл');
+    if (a.type === 'image' && url) return `<a href="${esc(url)}" target="_blank" rel="noopener"><img src="${esc(url)}" alt="${name}" referrerpolicy="no-referrer"></a>`;
+    if (a.type === 'video' && url) return `<video src="${esc(url)}" controls playsinline></video>`;
+    if (a.type === 'audio' && url) return `<audio src="${esc(url)}" controls></audio>`;
+    return `<a class="msg-file" href="${esc(url || '#')}" target="_blank" rel="noopener"><span class="msg-file-ico">📎</span><span><div class="msg-file-name">${name}</div><div class="msg-file-sub">${esc(a.type || 'file')}</div></span></a>`;
+  }).join('')}</div>`;
+}
+
+function clearAttach() {
+  state.pendingFile = null;
+  if (state.pendingThumb) URL.revokeObjectURL(state.pendingThumb);
+  state.pendingThumb = null;
+  $('#fileInput').value = '';
+  $('#attachPreview').classList.remove('on');
+  $('#attachThumb').classList.add('hidden');
+  $('#attachThumb').removeAttribute('src');
+  $('#attachName').textContent = '';
+}
+
+/* ---------- pages (окремі URL) ---------- */
+function pageFromPath() {
+  const p = location.pathname.replace(/\/+$/, '') || '/';
+  if (p === '/analytics') return 'analytics';
+  if (p === '/connection') return 'connection';
+  return 'inbox';
+}
+function setView(view) {
+  state.view = view;
+  document.querySelectorAll('#mainNav a').forEach(a => a.classList.toggle('on', a.dataset.view === view));
+  $('#viewInbox').classList.toggle('hidden', view !== 'inbox');
+  $('#viewAnalytics').classList.toggle('hidden', view !== 'analytics');
+  $('#viewConnection').classList.toggle('hidden', view !== 'connection');
+  document.title = ({
+    inbox: 'Inbox Admin',
+    analytics: 'Аналітика — Inbox Admin',
+    connection: 'Підключення — Inbox Admin',
+  })[view] || 'Inbox Admin';
+  if (view === 'analytics') loadAnalytics();
+  if (view === 'connection') loadConnection();
+}
+
+/* ---------- login ---------- */
+function showLogin() {
+  if (state.es) { state.es.close(); state.es = null; }
+  $('#app').classList.add('hidden');
+  $('#login').classList.remove('hidden');
+  $('#user').focus();
+}
+$('#loginForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  $('#loginErr').textContent = '';
+  try {
+    await api('/login', {method: 'POST', body: {username: $('#user').value, password: $('#pwd').value}});
+    $('#user').value = '';
+    $('#pwd').value = '';
+    start();
+  } catch (err) { if (err.message !== 'auth') $('#loginErr').textContent = err.message; }
+});
+$('#btnLogout').addEventListener('click', async () => { await fetch('/api/logout', {method: 'POST'}); showLogin(); });
+$('#btnSync').addEventListener('click', async () => {
+  const btn = $('#btnSync');
+  btn.disabled = true;
+  try {
+    const r = await api('/sync', {method: 'POST'});
+    await refreshList();
+    const ig = r.instagram || {};
+    if (!ig.ok) alert('Синхронізація: ' + (ig.error || 'помилка'));
+  } catch (err) {
+    if (err.message !== 'auth') alert(err.message);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+/* ---------- notifications ---------- */
+function updateNotifBtn() {
+  const btn = $('#btnNotif');
+  if (!btn) return;
+  const ok = state.notifEnabled && typeof Notification !== 'undefined' && Notification.permission === 'granted';
+  btn.classList.toggle('on', ok);
+  btn.title = ok ? 'Сповіщення увімкнені' : 'Увімкнути сповіщення браузера';
+}
+async function enableBrowserNotifs() {
+  if (typeof Notification === 'undefined') {
+    alert('Цей браузер не підтримує сповіщення');
+    return;
+  }
+  const perm = await Notification.requestPermission();
+  state.notifEnabled = perm === 'granted';
+  localStorage.setItem('inbox_notif', state.notifEnabled ? '1' : '0');
+  updateNotifBtn();
+  if (state.notifEnabled) {
+    pushToast({title: 'Сповіщення увімкнено', preview: 'Нові чати й повідомлення з’являтимуться тут і в системі', channel: 'instagram'});
+  }
+}
+function playNotifSound() {
+  try {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const o = ctx.createOscillator();
+    const g = ctx.createGain();
+    o.type = 'sine';
+    o.frequency.setValueAtTime(880, ctx.currentTime);
+    o.frequency.exponentialRampToValueAtTime(660, ctx.currentTime + 0.12);
+    g.gain.setValueAtTime(0.0001, ctx.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.05, ctx.currentTime + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.22);
+    o.connect(g); g.connect(ctx.destination);
+    o.start(); o.stop(ctx.currentTime + 0.24);
+    setTimeout(() => ctx.close(), 400);
+  } catch {}
+}
+function flashTitle(text) {
+  clearInterval(state.titleFlash);
+  let on = false;
+  const base = state.baseTitle;
+  state.titleFlash = setInterval(() => {
+    document.title = on ? base : text;
+    on = !on;
+  }, 1200);
+  const stop = () => {
+    clearInterval(state.titleFlash);
+    state.titleFlash = null;
+    document.title = ({
+      inbox: 'Inbox Admin',
+      analytics: 'Аналітика — Inbox Admin',
+      connection: 'Підключення — Inbox Admin',
+    })[state.view] || base;
+  };
+  window.addEventListener('focus', stop, {once: true});
+  setTimeout(stop, 20000);
+}
+function updateInboxBadge(convs) {
+  const n = (convs || state.convs || []).reduce((s, c) => s + (c.unread || 0), 0);
+  const el = $('#inboxBadge');
+  if (!el) return;
+  if (n > 0) {
+    el.textContent = n > 99 ? '99+' : String(n);
+    el.classList.remove('hidden');
+  } else el.classList.add('hidden');
+}
+function pushToast(ev) {
+  const box = $('#toasts');
+  if (!box) return;
+  const isNew = !!ev.is_new;
+  const who = ev.title || 'Клієнт';
+  const el = document.createElement('div');
+  el.className = 'toast' + (isNew ? ' new-chat' : '');
+  el.innerHTML = `
+    <div class="t-ico">${chIcon(ev.channel || 'instagram', 'lg')}</div>
+    <div class="t-body">
+      <p class="t-title">${esc(who)}</p>
+      <p class="t-meta">${isNew ? 'Новий чат' : 'Нове повідомлення'} · ${chName(ev.channel || '')}</p>
+      <p class="t-preview">${esc(ev.preview || '')}</p>
+    </div>
+    <button type="button" class="t-x" aria-label="Закрити">✕</button>`;
+  const close = () => el.remove();
+  el.querySelector('.t-x').addEventListener('click', e => { e.stopPropagation(); close(); });
+  el.addEventListener('click', async () => {
+    close();
+    if (!ev.conversation_id) return;
+    if (state.view !== 'inbox') {
+      history.pushState({}, '', '/');
+      setView('inbox');
+      await refreshList();
+    }
+    openConv(ev.conversation_id).catch(() => {});
+  });
+  box.appendChild(el);
+  setTimeout(close, 8000);
+}
+function notifyIncoming(ev) {
+  if (!ev || ev.direction !== 'in') return;
+  const activeHere = state.active && state.active.id === ev.conversation_id && document.hasFocus() && state.view === 'inbox';
+  if (activeHere) return;
+  pushToast(ev);
+  playNotifSound();
+  flashTitle(`${ev.is_new ? 'Новий чат' : 'Нове повідомлення'}: ${ev.title || 'Inbox'}`);
+  if (state.notifEnabled && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+    try {
+      const n = new Notification(ev.is_new ? `Новий чат · ${ev.title || ''}` : `${ev.title || 'Клієнт'}`, {
+        body: ev.preview || '',
+        tag: `conv-${ev.conversation_id || 'x'}`,
+        renotify: true,
+      });
+      n.onclick = () => { window.focus(); n.close(); };
+    } catch {}
+  }
+}
+$('#btnNotif')?.addEventListener('click', () => enableBrowserNotifs());
+
+/* ---------- list ---------- */
+async function refreshList() {
+  const p = new URLSearchParams();
+  if (state.filter === 'facebook' || state.filter === 'instagram') p.set('channel', state.filter);
+  if (state.filter === 'unread') p.set('unread', 'true');
+  if (state.q) p.set('q', state.q);
+  const allP = new URLSearchParams();
+  if (state.q) allP.set('q', state.q);
+  const [filtered, all] = await Promise.all([
+    api('/conversations?' + p),
+    state.filter === 'unread' ? api('/conversations?' + allP) : Promise.resolve(null),
+  ]);
+  state.convs = filtered;
+  renderList();
+  updateInboxBadge(all || state.convs);
+}
+function renderList() {
+  const el = $('#list');
+  if (!state.convs.length) { el.innerHTML = '<div class="empty">Розмов поки немає</div>'; return; }
+  el.innerHTML = state.convs.map(c => `
+    <div class="conv ${state.active && state.active.id === c.id ? 'active' : ''}" data-id="${c.id}">
+      ${avatarBlock(c)}
+      <div class="conv-main">
+        <div class="row"><b><span class="name">${esc(title(c))}</span></b><span class="time">${fmtTime(c.last_message_at)}</span></div>
+        <div class="row"><span class="preview">${c.mode === 'human' ? '👤 ' : ''}${esc(c.last_text || '')}</span>${c.unread ? `<span class="badge">${c.unread}</span>` : ''}</div>
+      </div>
+    </div>`).join('');
+}
+$('#list').addEventListener('click', e => {
+  const el = e.target.closest('.conv');
+  if (el) openConv(+el.dataset.id);
+});
+$('#chips').addEventListener('click', e => {
+  const b = e.target.closest('.chip'); if (!b) return;
+  document.querySelectorAll('.chip').forEach(x => x.classList.toggle('on', x === b));
+  state.filter = b.dataset.f; refreshList();
+});
+let searchT;
+$('#search').addEventListener('input', e => { clearTimeout(searchT); searchT = setTimeout(() => { state.q = e.target.value.trim(); refreshList(); }, 250); });
+
+/* ---------- chat ---------- */
+async function openConv(id) {
+  const data = await api(`/conversations/${id}/messages`);
+  state.active = data.conversation;
+  if (state.view !== 'inbox') {
+    location.href = '/';
+    return;
+  }
+  renderChat(data.conversation, data.messages);
+  $('#app').classList.add('chat-open');
+  refreshList();
+}
+async function refreshActive() {
+  if (!state.active) return;
+  const data = await api(`/conversations/${state.active.id}/messages`);
+  state.active = data.conversation;
+  renderChat(data.conversation, data.messages, true);
+}
+function renderChat(c, messages, keepScroll) {
+  ['placeholder'].forEach(i => $('#' + i).classList.add('hidden'));
+  ['chatHead', 'msgs', 'composer'].forEach(i => $('#' + i).classList.remove('hidden'));
+  setHeaderAvatar(c);
+  $('#hName').textContent = title(c);
+  $('#hSub').innerHTML = `${chIcon(c.channel, 'lg')} ${chName(c.channel)} · ID …${esc(String(c.external_id).slice(-6))}`;
+  document.querySelectorAll('#modeSeg button').forEach(b => b.classList.toggle('on', b.dataset.m === c.mode));
+
+  const banner = $('#banner');
+  if (c.window === 'closed') {
+    banner.textContent = 'Вікно відповіді закрите: минуло понад 24 години з останнього повідомлення клієнта. Meta не дозволяє писати першими — дочекайтесь нового повідомлення.';
+    banner.classList.remove('hidden');
+  } else if (c.window === 'human_agent') {
+    banner.textContent = 'Минуло понад 24 години — відповідь піде з тегом HUMAN_AGENT (доступно до 7 днів).';
+    banner.classList.remove('hidden');
+  } else banner.classList.add('hidden');
+  const closed = c.window === 'closed';
+  $('#text').disabled = closed;
+  $('#btnSend').disabled = closed;
+  $('#btnAttach').disabled = closed;
+
+  const box = $('#msgs');
+  const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+  let last = '', html = '';
+  for (const m of messages) {
+    const day = fmtDay(m.created_at);
+    if (day !== last) { html += `<div class="day">${day}</div>`; last = day; }
+    const text = (m.text || '').trim();
+    const media = mediaHtml(m.attachments);
+    const btns = buttonsHtml(m.attachments);
+    const hasMedia = !!media;
+    const mediaOnly = hasMedia && !text;
+    const dir = m.direction === 'in' ? 'in' : `out ${m.sender || ''}`;
+    const extra = [
+      m.status === 'failed' ? 'failed' : '',
+      hasMedia ? 'has-media' : '',
+      mediaOnly ? 'media-only' : '',
+      m.reaction ? 'has-react' : '',
+    ].filter(Boolean).join(' ');
+    const label = m.direction === 'out' && m.sender && m.sender !== 'operator'
+      ? `<span class="msg-sender">${esc(senderLabel[m.sender] || m.sender)}</span>` : '';
+    const body = text ? `<div class="msg-body">${esc(text)}</div>` : '';
+    const err = m.status === 'failed'
+      ? `<div class="e">Не надіслано: ${esc(m.error || '')}</div>` : '';
+    const react = reactionHtml(m);
+    html += `<div class="msg ${dir} ${extra}" data-id="${m.id}">${media}${body}${btns}<div class="msg-meta">${label}<span>${fmtHM(m.created_at)}</span>${m.direction === 'out' ? ticksHtml(m.status) : ''}</div>${err}${react}</div>`;
+  }
+  box.innerHTML = html;
+  if (!keepScroll || atBottom) box.scrollTop = box.scrollHeight;
+}
+$('#msgs').addEventListener('click', async e => {
+  const toggle = e.target.closest('.msg-react');
+  const badge = e.target.closest('.msg-badge');
+  const pick = e.target.closest('[data-react]');
+  const bubble = e.target.closest('.msg');
+  if (!bubble || !state.active) return;
+  if (toggle) {
+    document.querySelectorAll('.msg.react-open').forEach(el => { if (el !== bubble) el.classList.remove('react-open'); });
+    bubble.classList.toggle('react-open');
+    return;
+  }
+  let reaction = null;
+  if (badge) reaction = '';
+  else if (pick) reaction = pick.classList.contains('on') ? '' : pick.dataset.react;
+  else return;
+  const msgId = bubble.dataset.id;
+  bubble.classList.remove('react-open');
+  try {
+    await api(`/conversations/${state.active.id}/messages/${msgId}/reaction`, {method: 'POST', body: {reaction}});
+    await refreshActive();
+  } catch (err) {
+    if (err.message !== 'auth') alert(err.message);
+  }
+});
+document.addEventListener('click', e => {
+  if (!e.target.closest('.msg')) document.querySelectorAll('.msg.react-open').forEach(el => el.classList.remove('react-open'));
+});
+$('#modeSeg').addEventListener('click', async e => {
+  const b = e.target.closest('button'); if (!b || !state.active) return;
+  await api(`/conversations/${state.active.id}/mode`, {method: 'POST', body: {mode: b.dataset.m}});
+  await refreshActive(); refreshList();
+});
+$('#btnAttach').addEventListener('click', () => $('#fileInput').click());
+$('#attachClear').addEventListener('click', clearAttach);
+$('#fileInput').addEventListener('change', e => {
+  const f = e.target.files && e.target.files[0];
+  if (!f) return;
+  state.pendingFile = f;
+  $('#attachName').textContent = f.name;
+  $('#attachPreview').classList.add('on');
+  if (state.pendingThumb) URL.revokeObjectURL(state.pendingThumb);
+  if (f.type.startsWith('image/')) {
+    state.pendingThumb = URL.createObjectURL(f);
+    $('#attachThumb').src = state.pendingThumb;
+    $('#attachThumb').classList.remove('hidden');
+  } else {
+    state.pendingThumb = null;
+    $('#attachThumb').classList.add('hidden');
+  }
+});
+$('#composer').addEventListener('submit', async e => {
+  e.preventDefault();
+  const t = $('#text'), text = t.value.trim();
+  const file = state.pendingFile;
+  if ((!text && !file) || !state.active) return;
+  const cid = state.active.id;
+  // одразу очищаємо поле — відповідь API тепер майже миттєва (pending), Meta йде у фоні
+  t.value = ''; t.style.height = '';
+  clearAttach();
+  $('#btnSend').disabled = true;
+  try {
+    if (file) {
+      const fd = new FormData();
+      fd.append('text', text);
+      fd.append('file', file);
+      const r = await fetch(`/api/conversations/${cid}/messages/upload`, {
+        method: 'POST', credentials: 'same-origin', body: fd,
+      });
+      if (r.status === 401) { showLogin(); throw new Error('auth'); }
+      if (!r.ok) {
+        let m = r.statusText;
+        try { m = (await r.json()).detail || m; } catch {}
+        throw new Error(typeof m === 'string' ? m : JSON.stringify(m));
+      }
+    } else {
+      await api(`/conversations/${cid}/messages`, {method: 'POST', body: {text}});
+    }
+    if (state.active && state.active.id === cid) await refreshActive();
+    refreshList();
+  } catch (err) {
+    if (err.message !== 'auth') {
+      alert(err.message);
+      if (!file && text) t.value = text;
+    }
+  } finally {
+    $('#btnSend').disabled = state.active && state.active.window === 'closed';
+    t.focus();
+  }
+});
+$('#text').addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('#composer').requestSubmit(); }
+});
+$('#text').addEventListener('input', e => { e.target.style.height = 'auto'; e.target.style.height = Math.min(e.target.scrollHeight, 140) + 'px'; });
+$('#btnBack').addEventListener('click', () => { $('#app').classList.remove('chat-open'); clearAttach(); });
+
+/* ---------- analytics ---------- */
+function barsHtml(points, cls = '') {
+  const max = Math.max(1, ...points.map(p => p.value));
+  return `<div class="bars" aria-hidden="true">${points.map(p =>
+    `<div class="bar ${cls}" title="${esc(p.date)}: ${p.value}" style="height:${Math.max(4, (p.value / max) * 100)}%"></div>`
+  ).join('')}</div>`;
+}
+function dualBarsHtml(ins, outs) {
+  const max = Math.max(1, ...ins.map(p => p.value), ...outs.map(p => p.value));
+  return `<div class="bars-dual" aria-hidden="true">${ins.map((p, i) => {
+    const o = outs[i] || {value: 0};
+    return `<div class="bar-pair" title="${esc(p.date)}: вхід ${p.value} / вихід ${o.value}">
+      <div class="bar in" style="height:${Math.max(3, (p.value / max) * 100)}%"></div>
+      <div class="bar out" style="height:${Math.max(3, (o.value / max) * 100)}%"></div>
+    </div>`;
+  }).join('')}</div>`;
+}
+function pct(part, whole) {
+  return whole ? Math.round(1000 * part / whole) / 10 : 0;
+}
+function donutStyle(fb, ig) {
+  const total = fb + ig || 1;
+  const a = (fb / total) * 360;
+  return `background: conic-gradient(var(--fb) 0 ${a}deg, var(--ig) ${a}deg 360deg)`;
+}
+
+async function loadAnalytics() {
+  const data = await api('/stats?days=' + state.statsDays);
+  state.stats = data;
+  renderAnalytics(data);
+}
+function renderAnalytics(data) {
+  const k = data.kpis;
+  const ch = data.channels;
+  const el = $('#viewAnalytics');
+  const totalCh = ch.facebook + ch.instagram || 1;
+  const replyTotal = k.bot_replies + k.operator_replies + k.page_replies || 1;
+
+  el.innerHTML = `
+    <h1 class="dash-title">Аналітика</h1>
+    <p class="dash-lead">Огляд інбоксу за останні ${data.days} днів — розмови, повідомлення та робота бота.</p>
+    <div class="dash-toolbar" id="statsDays">
+      <button type="button" data-d="7" class="${state.statsDays === 7 ? 'on' : ''}">7 днів</button>
+      <button type="button" data-d="30" class="${state.statsDays === 30 ? 'on' : ''}">30 днів</button>
+      <button type="button" data-d="90" class="${state.statsDays === 90 ? 'on' : ''}">90 днів</button>
+    </div>
+
+    <div class="kpi-grid">
+      <div class="kpi accent">
+        <div class="kpi-label">Усього розмов</div>
+        <div class="kpi-value">${fmtN(k.conversations)}</div>
+        <div class="kpi-sub">+${fmtN(k.new_today)} сьогодні · ${fmtN(k.new_week)} за тиждень</div>
+      </div>
+      <div class="kpi fb">
+        <div class="kpi-label">${chIcon('facebook')} Facebook</div>
+        <div class="kpi-value">${fmtN(k.facebook)}</div>
+        <div class="kpi-sub">${pct(k.facebook, k.conversations)}% усіх чатів</div>
+      </div>
+      <div class="kpi ig">
+        <div class="kpi-label">${chIcon('instagram')} Instagram</div>
+        <div class="kpi-value">${fmtN(k.instagram)}</div>
+        <div class="kpi-sub">${pct(k.instagram, k.conversations)}% усіх чатів</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">Непрочитані</div>
+        <div class="kpi-value">${fmtN(k.unread)}</div>
+        <div class="kpi-sub">${fmtN(k.active_week)} активних за 7 днів</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">Повідомлення</div>
+        <div class="kpi-value">${fmtN(k.messages)}</div>
+        <div class="kpi-sub">${fmtN(k.messages_today)} сьогодні · ${fmtN(k.messages_week)} / 7д</div>
+      </div>
+      <div class="kpi accent">
+        <div class="kpi-label">Автоматизація</div>
+        <div class="kpi-value">${k.auto_share}%</div>
+        <div class="kpi-sub">${fmtN(k.bot_replies)} відповідей бота</div>
+      </div>
+    </div>
+
+    <div class="panels">
+      <div class="panel-grid panel-grid-2">
+        <div class="panel">
+          <h2>Нові розмови по днях</h2>
+          <div class="chart-muted">Скільки клієнтів написали вперше</div>
+          ${barsHtml(data.charts.conversations)}
+        </div>
+        <div class="panel">
+          <h2>Канали</h2>
+          <div class="donut-wrap">
+            <div class="donut" style="${donutStyle(ch.facebook, ch.instagram)}">
+              <div class="donut-hole">${fmtN(k.conversations)}<small>чатів</small></div>
+            </div>
+            <div class="legend">
+              <div class="legend-row"><span class="dot fb"></span> Facebook — ${fmtN(ch.facebook)} (${pct(ch.facebook, totalCh)}%)</div>
+              <div class="legend-row"><span class="dot ig"></span> Instagram — ${fmtN(ch.instagram)} (${pct(ch.instagram, totalCh)}%)</div>
+            </div>
+          </div>
+          <div class="split-bars" style="margin-top:18px">
+            <div class="split-row">
+              <div class="split-row-top"><span>${chIcon('facebook')} Повідомлення FB</span><b>${fmtN(ch.messages_facebook)}</b></div>
+              <div class="split-track"><div class="split-fill fb" style="width:${pct(ch.messages_facebook, ch.messages_facebook + ch.messages_instagram || 1)}%"></div></div>
+            </div>
+            <div class="split-row">
+              <div class="split-row-top"><span>${chIcon('instagram')} Повідомлення IG</span><b>${fmtN(ch.messages_instagram)}</b></div>
+              <div class="split-track"><div class="split-fill ig" style="width:${pct(ch.messages_instagram, ch.messages_facebook + ch.messages_instagram || 1)}%"></div></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h2>Повідомлення: вхід / вихід</h2>
+        <div class="chart-muted">Сірий — від клієнтів · помаранчевий — ваші відповіді</div>
+        ${dualBarsHtml(data.charts.messages_in, data.charts.messages_out)}
+      </div>
+
+      <div class="panel-grid panel-grid-3">
+        <div class="panel">
+          <h2>Хто відповідає</h2>
+          <div class="split-bars">
+            <div class="split-row">
+              <div class="split-row-top"><span>Бот</span><b>${fmtN(k.bot_replies)}</b></div>
+              <div class="split-track"><div class="split-fill accent" style="width:${pct(k.bot_replies, replyTotal)}%"></div></div>
+            </div>
+            <div class="split-row">
+              <div class="split-row-top"><span>Оператор</span><b>${fmtN(k.operator_replies)}</b></div>
+              <div class="split-track"><div class="split-fill muted" style="width:${pct(k.operator_replies, replyTotal)}%"></div></div>
+            </div>
+            <div class="split-row">
+              <div class="split-row-top"><span>З додатку сторінки</span><b>${fmtN(k.page_replies)}</b></div>
+              <div class="split-track"><div class="split-fill muted" style="width:${pct(k.page_replies, replyTotal)}%;opacity:.6"></div></div>
+            </div>
+          </div>
+        </div>
+        <div class="panel">
+          <h2>Режим розмов</h2>
+          <div class="stat-list">
+            <div class="stat-item"><span>🤖 На боті</span><b>${fmtN(k.mode_bot)}</b></div>
+            <div class="stat-item"><span>👤 На людині</span><b>${fmtN(k.mode_human)}</b></div>
+            <div class="stat-item"><span>Вхідні повідомлення</span><b>${fmtN(k.messages_in)}</b></div>
+            <div class="stat-item"><span>Вихідні повідомлення</span><b>${fmtN(k.messages_out)}</b></div>
+          </div>
+        </div>
+        <div class="panel">
+          <h2>Якість</h2>
+          <div class="stat-list">
+            <div class="stat-item"><span>Не вдалось надіслати</span><b>${fmtN(k.failed)}</b></div>
+            <div class="stat-item"><span>Автоматизація</span><b>${k.auto_share}%</b></div>
+            <div class="stat-item"><span>Активні / 7 днів</span><b>${fmtN(k.active_week)}</b></div>
+            <div class="stat-item"><span>Нові / сьогодні</span><b>${fmtN(k.new_today)}</b></div>
+          </div>
+        </div>
+      </div>
+    </div>`;
+}
+$('#viewAnalytics').addEventListener('click', e => {
+  const b = e.target.closest('#statsDays button');
+  if (!b) return;
+  state.statsDays = +b.dataset.d;
+  loadAnalytics().catch(err => { if (err.message !== 'auth') alert(err.message); });
+});
+
+/* ---------- connection ---------- */
+function statusPill(active, labelOn = 'Активний', labelOff = 'Неактивний') {
+  return active
+    ? `<span class="pill on"><span class="pill-dot"></span>${labelOn}</span>`
+    : `<span class="pill off"><span class="pill-dot"></span>${labelOff}</span>`;
+}
+
+async function loadConnection() {
+  const data = await api('/connection');
+  state.connection = data;
+  renderConnection(data);
+}
+
+function renderConnection(data) {
+  const c = data.config, s = data.status;
+  const fb = s.facebook || {}, ig = s.instagram || {};
+  const toast = state.connToast
+    ? `<div class="conn-toast ${state.connToast.type}">${esc(state.connToast.text)}</div>`
+    : '';
+
+  $('#viewConnection').innerHTML = `
+    <h1 class="dash-title">Підключення Meta</h1>
+    <p class="dash-lead">Токен сторінки, статуси Facebook / Instagram і швидке підключення через Facebook Login.</p>
+    ${toast}
+
+    <div class="status-grid">
+      <div class="status-card">
+        <div class="status-card-top">
+          <h3>${chIcon('facebook')} Facebook</h3>
+          ${statusPill(!!fb.active)}
+        </div>
+        <div class="status-meta">
+          ${fb.active
+            ? `<div><b>${esc(fb.name || 'Сторінка')}</b></div><div>ID: ${esc(fb.id || '—')}</div>`
+            : `<div>${esc(fb.error || 'Не підключено')}</div>`}
+        </div>
+      </div>
+      <div class="status-card">
+        <div class="status-card-top">
+          <h3>${chIcon('instagram')} Instagram</h3>
+          ${statusPill(!!ig.active)}
+        </div>
+        <div class="status-meta">
+          ${ig.active
+            ? `<div><b>@${esc(ig.username || 'instagram')}</b></div><div>ID: ${esc(ig.id || '—')}</div>`
+            : `<div>${esc(ig.error || 'Не підключено')}</div>`}
+        </div>
+      </div>
+      <div class="status-card">
+        <div class="status-card-top">
+          <h3>Режим</h3>
+          ${s.dry_run ? '<span class="pill warn"><span class="pill-dot"></span>DRY RUN</span>' : statusPill(true, 'Live', 'Live')}
+        </div>
+        <div class="status-meta">
+          ${s.dry_run
+            ? 'Повідомлення лише в БД, у Meta не відправляються.'
+            : 'Відповіді йдуть у Facebook / Instagram реально.'}
+          ${s.token_actor ? `<div style="margin-top:6px">Токен: <b>${esc(s.token_actor.name || s.token_actor.id || '')}</b></div>` : ''}
+        </div>
+      </div>
+    </div>
+
+    <div class="conn-actions">
+      <a class="admin-btn" href="/api/meta/oauth/start">${chIcon('facebook')} Увійти через Facebook</a>
+      <button type="button" class="btn ghost" id="btnProbe">Перевірити статус</button>
+      <button type="button" class="btn ghost" id="btnConnSync">Синхронізувати Instagram</button>
+    </div>
+    <p class="hint-inline" style="margin:-8px 0 18px">Facebook Login підтягне Page Access Token і привʼязаний Instagram. У Meta App додай Valid OAuth Redirect URI: <code>…/api/meta/oauth/callback</code></p>
+
+    <div class="panel">
+      <h2>Налаштування</h2>
+      <form class="conn-form" id="connForm">
+        <div class="conn-form-row conn-form-row-2">
+          <div class="admin-field" style="margin:0">
+            <label for="cAppId">App ID</label>
+            <input class="admin-input" id="cAppId" value="${esc(c.app_id || '')}">
+          </div>
+          <div class="admin-field" style="margin:0">
+            <label for="cAppSecret">App Secret ${c.app_secret_set ? `(зараз: ${esc(c.app_secret_masked)})` : ''}</label>
+            <input class="admin-input" id="cAppSecret" type="password" placeholder="${c.app_secret_set ? 'Залиш порожнім, щоб не змінювати' : 'Встав App Secret'}">
+          </div>
+        </div>
+        <div class="admin-field" style="margin:0">
+          <label for="cToken">Page Access Token ${c.page_access_token_set ? `(зараз: ${esc(c.page_access_token_masked)})` : ''}</label>
+          <input class="admin-input" id="cToken" type="password" placeholder="${c.page_access_token_set ? 'Залиш порожнім, щоб не змінювати' : 'Встав токен сторінки'}">
+          <div class="hint-inline">Один токен сторінки працює і для Messenger, і для привʼязаного Instagram.</div>
+        </div>
+        <div class="conn-form-row conn-form-row-2">
+          <div class="admin-field" style="margin:0">
+            <label for="cVerify">Verify Token (вебхук)</label>
+            <input class="admin-input" id="cVerify" value="${esc(c.verify_token || '')}">
+          </div>
+          <div class="admin-field" style="margin:0">
+            <label for="cGraph">Graph API версія</label>
+            <input class="admin-input" id="cGraph" value="${esc(c.graph_version || 'v27.0')}">
+          </div>
+        </div>
+        <label class="check-row"><input type="checkbox" id="cDry" ${c.dry_run ? 'checked' : ''}> DRY_RUN (не відправляти в Meta)</label>
+        <label class="check-row"><input type="checkbox" id="cHuman" ${c.human_agent_tag ? 'checked' : ''}> HUMAN_AGENT (вікно до 7 днів)</label>
+        <label class="check-row"><input type="checkbox" id="cSkip" ${c.skip_signature_check ? 'checked' : ''}> Не перевіряти підпис вебхуків (лише для деву)</label>
+        <div class="conn-actions" style="margin:8px 0 0">
+          <button type="submit" class="admin-btn">Зберегти</button>
+        </div>
+      </form>
+    </div>`;
+}
+
+$('#viewConnection').addEventListener('click', async e => {
+  if (e.target.closest('#btnProbe')) {
+    try {
+      state.connection = await api('/connection/probe', {method: 'POST'});
+      state.connToast = {type: 'ok', text: 'Статус оновлено'};
+      renderConnection(state.connection);
+    } catch (err) {
+      if (err.message !== 'auth') state.connToast = {type: 'err', text: err.message};
+      if (state.connection) renderConnection(state.connection);
+    }
+  }
+  if (e.target.closest('#btnConnSync')) {
+    try {
+      const r = await api('/sync', {method: 'POST'});
+      const ig = r.instagram || {};
+      state.connToast = ig.ok
+        ? {type: 'ok', text: `Синхронізовано: ${ig.conversations || 0} розмов, +${ig.messages || 0} повідомлень`}
+        : {type: 'err', text: ig.error || 'Помилка синхронізації'};
+      if (state.connection) renderConnection(state.connection);
+      else renderConnection({config: {}, status: {facebook:{}, instagram:{}, dry_run:false}});
+    } catch (err) {
+      if (err.message !== 'auth') state.connToast = {type: 'err', text: err.message};
+      if (state.connection) renderConnection(state.connection);
+    }
+  }
+});
+$('#viewConnection').addEventListener('submit', async e => {
+  if (!e.target.closest('#connForm')) return;
+  e.preventDefault();
+  const body = {
+    app_id: $('#cAppId').value.trim(),
+    app_secret: $('#cAppSecret').value,
+    page_access_token: $('#cToken').value,
+    verify_token: $('#cVerify').value.trim(),
+    graph_version: $('#cGraph').value.trim(),
+    dry_run: $('#cDry').checked,
+    human_agent_tag: $('#cHuman').checked,
+    skip_signature_check: $('#cSkip').checked,
+  };
+  try {
+    state.connection = await api('/connection', {method: 'PUT', body});
+    state.connToast = {type: 'ok', text: 'Збережено. Статус перевірено.'};
+    renderConnection(state.connection);
+  } catch (err) {
+    if (err.message !== 'auth') {
+      state.connToast = {type: 'err', text: err.message};
+      if (state.connection) renderConnection(state.connection);
+    }
+  }
+});
+
+/* ---------- live updates ---------- */
+let reloadT;
+function connectSSE() {
+  if (state.es) state.es.close();
+  const es = new EventSource('/api/stream');
+  es.onmessage = ev => {
+    const d = JSON.parse(ev.data);
+    if (d.type === 'message' && d.direction === 'in') notifyIncoming(d);
+    clearTimeout(reloadT);
+    reloadT = setTimeout(() => {
+      if (state.view === 'inbox' || d.type === 'sync' || d.type === 'message' || d.type === 'conversation') {
+        refreshList().catch(() => {});
+        if (state.active && d.conversation_id === state.active.id) refreshActive().catch(() => {});
+      } else if (state.view === 'analytics') {
+        loadAnalytics().catch(() => {});
+      } else if (d.type === 'message' && d.direction === 'in') {
+        // на інших сторінках теж оновимо бейдж
+        api('/conversations').then(updateInboxBadge).catch(() => {});
+      }
+    }, 150);
+  };
+  state.es = es;
+}
+setInterval(() => {
+  if ($('#app').classList.contains('hidden')) return;
+  if (state.view === 'inbox') refreshList().catch(() => {});
+}, 30000);
+
+/* ---------- settings ---------- */
+const rulesToText = rules => rules.map(r => r.keywords.join(', ') + ' => ' + r.reply).join('\n');
+const textToRules = t => t.split('\n').map(l => l.trim()).filter(l => l.includes('=>')).map(l => {
+  const i = l.indexOf('=>');
+  return {keywords: l.slice(0, i).split(',').map(s => s.trim()).filter(Boolean), reply: l.slice(i + 2).trim()};
+}).filter(r => r.keywords.length && r.reply);
+
+function renderSettings() {
+  const s = state.settings, ch = s.channels[state.tab];
+  $('#dlgBody').innerHTML = `
+    <label class="toggle"><input type="checkbox" id="sAuto" ${s.auto_reply_enabled ? 'checked' : ''}> Автовідповіді увімкнені (глобально)</label>
+    <label class="toggle"><input type="checkbox" id="sAi" ${s.ai_manager_enabled !== false ? 'checked' : ''}> AI-менеджер 13pm (каталог, оплата, ТТН)</label>
+    <div class="seg" id="sTabs" style="justify-self:start">
+      <button data-t="facebook" class="${state.tab === 'facebook' ? 'on' : ''}">${chIcon('facebook')} Facebook</button>
+      <button data-t="instagram" class="${state.tab === 'instagram' ? 'on' : ''}">${chIcon('instagram')} Instagram</button>
+    </div>
+    <label class="l">Привітання (перше повідомлення клієнта)<textarea class="field" id="sWelcome">${esc(ch.welcome)}</textarea></label>
+    <label class="l">Відповідь за замовчуванням<small>Надсилається, якщо жодне правило не підійшло.</small><textarea class="field" id="sFallback">${esc(ch.fallback)}</textarea></label>
+    <label class="l">Не повторювати відповідь за замовчуванням частіше ніж раз на (хв)<input class="field" id="sCool" type="number" min="0" value="${+ch.fallback_cooldown_min}"></label>
+    <label class="l">Правила за ключовими словами<small>Один рядок = одне правило: <code>слово1, слово2 =&gt; текст відповіді</code>. Слова від 4 літер знаходяться у відмінках (ціна → ціну).</small>
+      <textarea class="field" id="sRules" style="min-height:150px">${esc(rulesToText(ch.rules))}</textarea></label>`;
+}
+function collectTab() {
+  const ch = state.settings.channels[state.tab];
+  ch.welcome = $('#sWelcome').value; ch.fallback = $('#sFallback').value;
+  ch.fallback_cooldown_min = Math.max(0, parseInt($('#sCool').value || '0', 10));
+  ch.rules = textToRules($('#sRules').value);
+  state.settings.auto_reply_enabled = $('#sAuto').checked;
+  state.settings.ai_manager_enabled = $('#sAi').checked;
+}
+$('#btnSettings').addEventListener('click', async () => {
+  state.settings = await api('/settings'); state.tab = 'facebook';
+  $('#dlgOk').textContent = ''; renderSettings(); $('#dlg').showModal();
+});
+$('#dlgBody').addEventListener('click', e => {
+  const b = e.target.closest('#sTabs button'); if (!b) return;
+  collectTab(); state.tab = b.dataset.t; renderSettings();
+});
+$('#dlgSave').addEventListener('click', async () => {
+  collectTab();
+  try { state.settings = await api('/settings', {method: 'PUT', body: state.settings}); $('#dlgOk').textContent = 'Збережено ✓'; }
+  catch (err) { $('#dlgOk').textContent = 'Помилка: ' + err.message; }
+});
+$('#dlgClose').addEventListener('click', () => $('#dlg').close());
+$('#dlgCancel').addEventListener('click', () => $('#dlg').close());
+
+/* ---------- start ---------- */
+async function start() {
+  try { await api('/me'); } catch { return; }
+  $('#login').classList.add('hidden');
+  $('#app').classList.remove('hidden');
+
+  const params = new URLSearchParams(location.search);
+  if (params.get('oauth') === 'ok') {
+    state.connToast = {type: 'ok', text: 'Facebook підключено. Токен сторінки збережено.'};
+  } else if (params.get('oauth') === 'error') {
+    state.connToast = {type: 'err', text: 'OAuth: ' + (params.get('msg') || 'помилка')};
+  }
+  if (params.has('oauth') || params.has('view')) {
+    history.replaceState({}, '', location.pathname);
+  }
+
+  const view = pageFromPath();
+  setView(view);
+  if (view === 'inbox') await refreshList();
+  else api('/conversations').then(updateInboxBadge).catch(() => {});
+  updateNotifBtn();
+  connectSSE();
+}
+start();
+</script>
+</body>
+</html>
