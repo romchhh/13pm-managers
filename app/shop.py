@@ -212,7 +212,7 @@ async def np_warehouses(city_ref: str, query: str | None = None) -> dict:
 def _payment_url(data: Any) -> str | None:
     if not isinstance(data, dict):
         return None
-    for key in ("pageUrl", "paymentUrl", "payment_url", "payUrl", "invoiceUrl", "url", "checkoutUrl"):
+    for key in ("pageUrl", "invoiceUrl", "paymentUrl", "payment_url", "payUrl", "checkoutUrl"):
         val = data.get(key)
         if isinstance(val, str) and val.startswith("http"):
             return val
@@ -236,20 +236,59 @@ def _crm_id(data: Any) -> str | None:
 
 
 async def create_site_order(payload: dict) -> dict:
+    """POST /api/orders сайту 13pm. Приймає і внутрішній payload інбоксу, і вже готове тіло сайту."""
+    body = _site_order_body(payload)
     async with _client() as c:
-        r = await c.post(f"{cfg.site_url}/api/orders", json=payload, headers=_headers())
+        r = await c.post(f"{cfg.site_url}/api/orders", json=body, headers=_headers())
         data = r.json() if r.content else {}
         if r.status_code >= 400:
             err = None
             if isinstance(data, dict):
-                err = data.get("error") or data.get("message")
+                err = data.get("error") or data.get("message") or data.get("details")
             return {"ok": False, "status": r.status_code, "error": err or r.text[:400], "raw": data}
         return {
             "ok": True,
-            "raw": data,
-            "payment_url": _payment_url(data),
-            "crm_id": _crm_id(data),
+            "raw": data if isinstance(data, dict) else {"raw": data},
+            "payment_url": _payment_url(data if isinstance(data, dict) else {}),
+            "crm_id": _crm_id(data if isinstance(data, dict) else {}),
+            "order_id": (data.get("orderId") or data.get("id")) if isinstance(data, dict) else None,
         }
+
+
+def _site_order_body(payload: dict) -> dict:
+    if payload.get("customer_name") and payload.get("phone_number") and payload.get("items"):
+        body = dict(payload)
+        body.setdefault("payment_type", "full")
+        body.setdefault("delivery_method", "nova_poshta_branch")
+        return body
+    customer = payload.get("customer") or {}
+    delivery = payload.get("delivery") or {}
+    method = delivery.get("method") or "nova_poshta_branch"
+    if method == "nova_poshta":
+        method = "nova_poshta_branch"
+    items = []
+    for it in payload.get("items") or []:
+        items.append({
+            "product_id": it.get("product_id"),
+            "product_name": it.get("product_name") or it.get("name") or "Товар",
+            "size": str(it.get("size") or "—"),
+            "quantity": int(it.get("quantity") or 1),
+            "price": int(it.get("price") or 0),
+        })
+    phone = normalize_phone(customer.get("phone") or payload.get("phone") or "")
+    return {
+        "customer_name": customer.get("name") or payload.get("name") or "",
+        "phone_number": phone,
+        "email": customer.get("email") or "",
+        "delivery_method": method,
+        "city": delivery.get("city") or delivery.get("city_name") or "",
+        "post_office": delivery.get("warehouse") or delivery.get("post_office") or "",
+        "comment": payload.get("comment") or "Замовлення з чату 13pm",
+        "payment_type": "full",
+        "items": items,
+        "nova_poshta_city_ref": delivery.get("cityRef") or delivery.get("city_ref") or "",
+        "nova_poshta_warehouse_ref": delivery.get("warehouseRef") or delivery.get("warehouse_ref") or "",
+    }
 
 
 async def create_mono_invoice(*, amount_uah: int, reference: str, destination: str, items: list[dict]) -> dict:

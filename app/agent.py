@@ -500,7 +500,13 @@ async def _create_payment(conv_id: int) -> dict:
             items=site_items,
         )
         if not mono.get("ok"):
-            return {"ok": False, "error": site.get("error") or mono.get("error"), "site": site.get("error")}
+            site_err = site.get("error") or "сайт не повернув посилання"
+            return {
+                "ok": False,
+                "error": f"Сайт: {site_err}. Mono: {mono.get('error')}",
+                "site": site.get("error"),
+                "mono": mono.get("error"),
+            }
         payment_url = mono["payment_url"]
         invoice_id = mono.get("invoice_id")
     draft["payment_url"] = payment_url
