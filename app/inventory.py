@@ -125,15 +125,18 @@ async def check_stock(product_id: int, size: str | None = None, quantity: int = 
         parsed = _format_api_stock(product_id, ns, quantity, api.get("stock") or {})
         if parsed:
             parsed["sizes_in_stock"] = _sizes_in_stock(db.get_catalog_product(product_id) or {})
+            parsed["verified"] = True
             if parsed["can_order"]:
-                parsed["say"] = "Можна оформлювати — скажи це клієнту і рухайся далі (save_draft)."
+                parsed["say"] = "Сайт підтвердив залишок. Можна казати, що розмір є, і після згоди клієнта save_draft."
             else:
-                parsed["say"] = "Немає в потрібній кількості — не обіцяй наявність."
+                parsed["say"] = "Сайт підтвердив: цього розміру немає в потрібній кількості. Не обіцяй наявність."
             return parsed
     local = _local_size_stock(product_id, ns, quantity)
     if local:
         local["sizes_in_stock"] = _sizes_in_stock(db.get_catalog_product(product_id) or {})
         local["api_error"] = api.get("error")
+        local["verified"] = False
+        local["say"] = "Сайт не відповів, це лише кеш каталогу. Не гарантуй наявність — скажи, що залишок зараз не підтверджено."
         return local
     return {"ok": False, "error": api.get("error") or "Товар не знайдено", "product_id": product_id}
 
@@ -152,18 +155,6 @@ def _query_pool(query: str | None) -> list[dict]:
         if pants:
             return pants
     return pool
-
-
-def _resolve_rank(query: str, product: dict) -> tuple:
-    name = (product.get("name") or "").lower()
-    q = query.lower()
-    if name.startswith("штани") and q in name:
-        return (0, len(name))
-    if q in name and "комплект" not in name:
-        return (1, len(name))
-    if "комплект" in name:
-        return (3, len(name))
-    return (2, len(name))
 
 
 def find_products_by_size(size: str, query: str | None = None, limit: int = 12) -> dict:
@@ -204,30 +195,34 @@ def resolve_products(query: str, limit: int = 6) -> dict:
     if not q:
         return {"ok": False, "error": "Порожній запит"}
     products = db.search_catalog_text(q, limit * 2)
-    products.sort(key=lambda p: _resolve_rank(q, p))
-    cards = []
-    for p in products[:limit]:
-        cards.append({
-            "product_id": p["id"],
-            "name": p.get("name"),
-            "price": p.get("price"),
-            "in_stock": bool(p.get("in_stock")),
-            "sizes_in_stock": _sizes_in_stock(p),
-        })
+    # Пошук уже відсортований. Додатковий rank за довжиною назви піднімав не той товар.
+    ordered = []
+    for index, product in enumerate(products):
+        name = (product.get("name") or "").lower()
+        kit = "комплект" in name and "комплект" not in q.lower()
+        ordered.append((1 if kit else 0, index, product))
+    ordered.sort()
+    cards = [enrich_product_card(product) for _, _, product in ordered[:limit]]
     return {
         "ok": bool(cards),
         "products": cards,
-        "say": "Бери product_id звідси для check_stock і save_draft.",
+        "say": "Бери product_id і price тільки звідси. Не змішуй ціну сусідньої моделі.",
     }
 
 
 def enrich_product_card(product: dict) -> dict:
+    facts = product.get("facts") or {}
     return {
         "product_id": product["id"],
         "name": product.get("name"),
         "price": product.get("price"),
+        "old_price": product.get("old_price"),
+        "category": product.get("category"),
         "in_stock": bool(product.get("in_stock")),
         "photos": len(product.get("images") or []),
+        "fabric": facts.get("fabric") or None,
+        "colors": facts.get("colors") or [],
+        "short": (facts.get("short") or "")[:180],
         "sizes_in_stock": _sizes_in_stock(product),
     }
 
@@ -236,17 +231,26 @@ def message_hints(text: str) -> str | None:
     """Коротка підказка моделі під конкретне повідомлення."""
     t = (text or "").lower()
     hints: list[str] = []
+    if "size_help" in t or "підібрати мій розмір" in t or "допоможіть підібрати" in t:
+        return (
+            "Клієнт просить підібрати розмір. Запитай зріст, вагу і, за потреби, обхвати та посадку. "
+            "Не став розмір і не надсилай список розмірів, поки немає замірів."
+        )
     size = extract_size(text)
     if size:
         hints.append(
             f"У повідомленні згадано розмір {size}: перед твердженням про наявність виклич "
             f"find_products_by_size(size={size!r}) або check_stock."
         )
-    if re.search(r"(беру|замов|оформ|куплю|давай|оплатити|order_confirm_yes|так\s*✅|^так$)", t):
+    if re.search(r"pay_full|pay_cod|післяплат|накладен|при отриманн|онлайн оплат", t):
+        return (
+            "Клієнт обрав спосіб оплати. Виклич create_payment(confirm=true) один раз. "
+            "Не пиши суму і не шли кнопку окремо — інструмент надішле одне повідомлення."
+        )
+    if re.search(r"(беру|замов|оформ|куплю|давай|order_confirm_yes|так\s*✅|^так$)", t):
         hints.append(
-            "Схоже на підтвердження або намір купити. Якщо в чернетці вже є товар, ПІБ, телефон і доставка — "
-            "одразу create_payment(confirm=true). Інакше: resolve_products/check_stock/save_draft. "
-            "При помилці оплати не викликай handoff_human."
+            "Замовлення підтверджене, спосіб оплати ще не обраний. Не викликай create_payment. "
+            "Одним повідомленням запитай: кнопки «Онлайн оплата» PAY_FULL і «Післяплата» PAY_COD."
         )
     if re.search(r"(наявн|в наявності|які)", t) and size:
         hints.append("Питання про наявність: відповідай лише з find_products_by_size або check_stock.")
@@ -260,6 +264,7 @@ def message_hints(text: str) -> str | None:
     if not hints:
         return None
     hints.append("Не супереч попередній відповіді в чаті без свіжого check_stock.")
+    hints.append("Умови доставки, оплати, повернення і графік бери з контексту бази знань, не змінюй цифри.")
     return " ".join(hints)
 
 

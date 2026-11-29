@@ -283,6 +283,8 @@ async def handle_event(ev: dict) -> None:
         settings = db.get_settings()
         fresh = db.get_conversation(conv["id"]) or conv
         if fresh.get("mode") != "bot":
+            db.flag_needs_human(fresh["id"])
+            hub.publish({"type": "conversation", "conversation_id": fresh["id"]})
             log.info("Авто відповідь пропущена: mode=%s conv=%s", fresh.get("mode"), fresh.get("id"))
         elif not settings["auto_reply_enabled"]:
             log.info("Авто відповідь вимкнена в налаштуваннях")
@@ -314,6 +316,9 @@ async def handle_echo(ev: dict) -> None:
         status="sent",
     )
     if msg:
+        if not db.has_recent_outbound(conv["id"]):
+            db.set_mode(conv["id"], "human")
+            db.clear_needs_human(conv["id"])
         hub.publish({"type": "message", "conversation_id": conv["id"]})
 
 
@@ -330,7 +335,7 @@ async def refresh_profile(conv: dict) -> None:
 
 
 async def auto_reply(conv: dict, text: str, settings: dict) -> None:
-    history = db.list_messages(conv["id"], limit=20)
+    history = db.list_messages(conv["id"], limit=40)
     reply = None
     if settings.get("ai_manager_enabled", True) and cfg.openai_api_key:
         try:
@@ -343,7 +348,10 @@ async def auto_reply(conv: dict, text: str, settings: dict) -> None:
         except Exception:
             log.exception("AI-менеджер не відповів, фолбек на правила")
             reply = None
-    if not reply:
+    handled = isinstance(reply, dict) and reply.get("handled")
+    if handled:
+        reply = None
+    elif not reply:
         agent = AGENTS[conv["channel"]]
         reply = await agent.reply(
             text, settings["channels"][conv["channel"]], conv=conv,
@@ -477,8 +485,8 @@ def api_conv(c: dict) -> dict:
 
 @app.get("/api/conversations")
 async def conversations(channel: str | None = None, q: str | None = None, unread: bool = False,
-                        _: None = Depends(require_auth)):
-    return [api_conv(c) for c in db.list_conversations(channel, q, unread)]
+                        needs_human: bool = False, _: None = Depends(require_auth)):
+    return [api_conv(c) for c in db.list_conversations(channel, q, unread, needs_human)]
 
 
 @app.get("/api/conversations/{cid}/messages")
@@ -504,6 +512,7 @@ async def send_message(cid: int, body: SendBody, background: BackgroundTasks, _:
     if not conv:
         raise HTTPException(404, "Розмову не знайдено")
     db.set_mode(cid, "human")
+    db.clear_needs_human(cid)
     msg = queue_outbound(background, conv, text, "operator")
     return {"message": msg, "conversation": api_conv(db.get_conversation(cid))}
 
@@ -520,6 +529,7 @@ async def send_message_upload(
     if not conv:
         raise HTTPException(404, "Розмову не знайдено")
     db.set_mode(cid, "human")
+    db.clear_needs_human(cid)
 
     data = await file.read()
     if not data:
@@ -598,10 +608,23 @@ class ChannelSettings(BaseModel):
     rules: list[Rule]
 
 
+class AgentSettings(BaseModel):
+    name: str = "Максим"
+    model: str = ""
+    temperature: float = 0.4
+    top_p: float = 0.9
+    max_tokens: int = 320
+    presence_penalty: float = 0.3
+    frequency_penalty: float = 0.2
+    memory_messages: int = 8
+    memory_enabled: bool = True
+
+
 class SettingsBody(BaseModel):
     auto_reply_enabled: bool
     ai_manager_enabled: bool = True
     channels: dict[str, ChannelSettings]
+    agent: AgentSettings = AgentSettings()
 
 
 @app.get("/api/stats")
@@ -747,6 +770,7 @@ async def put_settings(body: SettingsBody, _: None = Depends(require_auth)):
         "auto_reply_enabled": body.auto_reply_enabled,
         "ai_manager_enabled": body.ai_manager_enabled,
         "channels": {k: v.model_dump() for k, v in body.channels.items() if k in ("facebook", "instagram")},
+        "agent": body.agent.model_dump(),
     }
     db.save_settings(data)
     return db.get_settings()

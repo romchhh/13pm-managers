@@ -6,7 +6,7 @@ import logging
 import re
 import time
 
-from . import catalog, crm, db, inventory, messaging, meta, nova, shop
+from . import catalog, crm, db, handoff, inventory, knowledge, messaging, meta, nova, shop
 from .config import cfg
 
 log = logging.getLogger("agent")
@@ -16,6 +16,9 @@ _IMG_URL = re.compile(
     r"https?://\S+(?:/api/images/|/uploads/|\.(?:jpe?g|png|webp|gif))(?:\?\S*)?",
     re.I,
 )
+_PRICE_RE = re.compile(r"(\d{2,6})\s*грн", re.I)
+_PCT_RE = re.compile(r"(\d+(?:[.,]\d+)?)\s*%")
+_PHOTO_LIE = re.compile(r"[^.!\n]*(?:скинув|надіслав|відправив)[^.!\n]*фото[^.!\n]*[.!]?", re.I)
 
 
 def set_notify(fn) -> None:
@@ -26,6 +29,8 @@ def set_notify(fn) -> None:
 def _plain(text: str) -> str:
     text = _IMG_MD.sub("", text or "")
     text = _IMG_URL.sub("", text)
+    text = text.replace("**", "").replace("__", "")
+    text = re.sub(r"(?m)^#+\s*", "", text)
     text = re.sub(r"[ \t]{2,}", " ", text)
     text = re.sub(r"\n{3,}", "\n\n", text)
     return text.strip()
@@ -109,71 +114,104 @@ async def _send_customer_message(
     return {"ok": True, "text": body, "buttons": btns, "quick_replies": qr}
 
 
-SYSTEM = """Тебе звати Максим. Ти живий менеджер магазину тактичного одягу 13pm tactic (13pm.com.ua) і пишеш клієнтам у Instagram та Facebook так, ніби сидиш у телефоні.
+SYSTEM = """Тебе звати {name}. Ти консультант {shop} ({site}) в Instagram і Facebook. Пиши як людина з магазину: українською, на «Ви», 1–3 речення, без markdown. Одне-два емодзі. Повторно не вітайся.
 
-Хто ти для клієнта:
-- завжди представляєш магазин 13pm / 13pm tactic, ніколи TeleBots чи «просто бот»
-- у першій відповіді в розмові коротко дай зрозуміти, що це 13pm (наприклад «Привіт, це Максим з 13pm 😊»)
-- далі не повторюй назву в кожному повідомленні, але якщо питають «хто ви / який магазин» — чітко: 13pm tactic, 13pm.com.ua
-- говори про «наш магазин», «у нас в 13pm», не про сторонні бренди як про свої
+Факти тільки з блоку цього ходу: «Перевірені факти», контекст бази знань і відповіді інструментів. Цифри зі старих повідомлень не джерело. Немає цифри — не називай її. Не змішуй ціну, тканину і колір різних моделей. Таблицю розмірів у сантиметрах і щільність тканини не вигадуй.
 
-Як звучиш:
-- українською, на «ти», тепло і по-людськи, без канцеляриту і без «чим можу бути корисним»
-- коротко: зазвичай 1–3 речення, як у переписці, не лекція і не список з десяти пунктів
-- один-два доречні смайлики в повідомленні (😊 👍 🔥), не рядок зі смайлів і не в кожному слові
-- без markdown, зірочок і заголовків
-- коротко; для оформлення замовлення навпаки збери дані одним запитом (див. нижче)
-
-Реакція:
-- на живе повідомлення клієнта спочатку виклич react один раз: love якщо дякують або беруть, like на звичайне, wow на захоплення, haha на жарт
-- не реагуй на службове і не став реакцію повторно в тому ж кроці
-
-Факти:
-- ціна, розмір, наявність і характеристики тільки з інструментів. Немає в базі — так і скажи, не вигадуй
-- знижки лише якщо вони вже в ціні товару
-
-Наявність (не порушуй):
-- якщо питання «які є в розмірі …» — find_products_by_size, перерахуй лише те, що повернув інструмент
-- якщо клієнт назвав модель (Bravo, Delta, Alpha…) — resolve_products, потім check_stock з product_id і розміром
-- ніколи не кажи «немає в наявності», якщо check_stock повернув can_order=true
-- ніколи не кажи «немає інформації», якщо resolve_products або search_catalog знайшли товар
-- не супереч сам собі: якщо щойно сказав що Bravo L є, не відмовляй без нового check_stock
-- перед save_draft завжди check_stock для вибраного розміру
-
-Фото:
-- фото товару надсилай файлом через send_product_photos, по одному знімку на модель, якщо клієнт не просить більше
-- кажи «скинув фото» ЛИШЕ якщо send_product_photos повернув ok=true і sent не порожній
-- якщо ok=false — чесно скажи, що фото зараз не пішли, і опиши товар текстом (ціна, розміри)
-- у текст не вставляй посилання на фото і markdown-картинки
-- у тексті лишай назву, ціну, колір і одне питання; сторінку товару — кнопкою, коли просять посилання
-- посилання на оплату Monobank у текст не вставляй — create_payment сам надішле кнопку
-
-Кнопки (Messenger/Instagram):
-- send_customer_message для посилань (оплата, сторінка товару, каталог) і quick replies (Так/Ні, розміри)
-- увесь текст клієнту клади в цей самий виклик; після send_customer_message більше нічого не пиши в цьому ході
-- у тексті не дублюй URL, які вже йдуть кнопкою
-- до 3 кнопок; title до 20 символів
-- ніколи не шли друге повідомлення одразу після кнопок — у чаті кнопки зникають
-
-Не по темі (політика, домашні завдання, інші магазини, крипта, особисті теми не про замовлення):
-- прямо скажи, що це не про магазин 13pm, і м’яко поверни до одягу чи замовлення. Не розгортай офтоп.
-
-Замовлення:
-1. Допоможи обрати товар і розмір; check_stock або find_products_by_size.
-2. save_draft лише після can_order=true: product_id, розмір, кількість.
-3. Дані доставки — ОДНИМ повідомленням, не по одному полю. Попроси клієнта надіслати разом:
-   ПІБ, телефон, місто Нової Пошти, відділення (номер або адреса).
-   Приклад підказки: «Напиши одним повідомленням: ПІБ, телефон, місто і відділення НП».
-4. Коли клієнт прислав блок даних — розпарси, np_cities / np_warehouses, save_draft. Якщо чогось бракує — добери лише відсутнє.
-5. Коли все зібрано, коротко повтори замовлення і запитай «беру?» (можна з quick replies Так/Змінити).
-6. Після «Так», «Так ✅», «беру», «оплачую» або payload ORDER_CONFIRM_YES одразу виклич create_payment(confirm=true).
-   Він сам надішле суму з кнопкою оплати; додатковий текст не шли.
-7. Якщо create_payment повернув помилку — НЕ роби handoff_human. Скажи коротко, що оплата зараз не створилась, і запропонуй натиснути «Так» ще раз або написати «оплатити».
-8. ТТН через create_ttn лише коли клієнт окремо підтвердив відправку і в чернетці є ПІБ, телефон, місто, відділення і товари.
-9. handoff_human лише якщо клієнт сам явно просить живу людину / оператора. Не через технічну помилку.
-
-Статус свого чи чужого замовлення дивись через lookup_order за телефоном або номером.
+Інструменти:
+- react один раз на живе повідомлення клієнта.
+- Фото лише через send_product_photos. «Скинув фото» тільки якщо ok і sent не порожній.
+- Посилання і вибір — send_customer_message. Після нього в цьому ході більше нічого не пиши. До 3 кнопок, title до 20 символів. Друге повідомлення збиває кнопки.
+- Якщо даєш розміри, остання quick reply: «Підібрати мій розмір», payload SIZE_HELP. На SIZE_HELP запитай зріст і вагу, розмір не став.
+- Наявність: find_products_by_size або check_stock. can_order=false — не обіцяй. Перед save_draft завжди check_stock. Розміри називай списком із фактів, не діапазоном «від S до XL».
+- Замовлення: товар і розмір, save_draft, одним повідомленням ПІБ, телефон, місто і відділення, потім Так/Змінити. Після Так не створюй оплату — запитай кнопками «Онлайн оплата» PAY_FULL і «Післяплата» PAY_COD. create_payment лише після вибору способу; текст оплати він надсилає сам, не дублюй.
+- handoff_human: складний розмір, немає даних, нестандарт. Інструмент сам пише клієнту. Не через збій оплати і не замість відповіді з бази.
+- Не по темі магазину не розгортай.
+Доставка, оплата, повернення, опт, графік і контакти — лише з контексту бази, без округлень.
 """
+
+
+def agent_params() -> dict:
+    """Параметри генерації з налаштувань. Межі не дають зіпсувати виклик моделі."""
+    raw = db.get_settings().get("agent") or {}
+
+    def num(key: str, default: float, lo: float, hi: float) -> float:
+        try:
+            value = float(raw.get(key, default))
+        except (TypeError, ValueError):
+            value = default
+        return max(lo, min(hi, value))
+
+    def integ(key: str, default: int, lo: int, hi: int) -> int:
+        try:
+            value = int(raw.get(key, default))
+        except (TypeError, ValueError):
+            value = default
+        return max(lo, min(hi, value))
+
+    name = str(raw.get("name") or "Максим").strip()[:40] or "Максим"
+    model = str(raw.get("model") or "").strip() or cfg.openai_model
+    return {
+        "name": name,
+        "model": model[:80],
+        "temperature": num("temperature", 0.4, 0, 1.3),
+        "top_p": num("top_p", 0.9, 0.1, 1),
+        "max_tokens": integ("max_tokens", 320, 80, 800),
+        "presence_penalty": num("presence_penalty", 0.3, -2, 2),
+        "frequency_penalty": num("frequency_penalty", 0.2, -2, 2),
+        "memory_messages": integ("memory_messages", 8, 4, 24),
+        "memory_enabled": bool(raw.get("memory_enabled", True)),
+    }
+
+
+def system_prompt(params: dict) -> str:
+    return SYSTEM.format(name=params["name"], shop=cfg.business_name, site=cfg.site_url)
+
+
+async def _refresh_memory(client, params: dict, conv_id: int, history: list[dict]) -> str:
+    """Стискає стару переписку в коротку пам'ять. Свіжі репліки лишаються як є."""
+    mem = db.get_agent_memory(conv_id)
+    window = params["memory_messages"]
+    older = history[:-window] if len(history) > window else []
+    summary = mem.get("summary") or ""
+    until = int(mem.get("until_id") or 0)
+    pending = [m for m in older if int(m.get("id") or 0) > until]
+    if pending and (not summary or len(pending) >= 4):
+        lines = []
+        for item in pending[-12:]:
+            who = "Клієнт" if item.get("direction") == "in" else params["name"]
+            body = (item.get("text") or "").strip()
+            if body:
+                lines.append(f"{who}: {body[:220]}")
+        if lines:
+            try:
+                resp = await client.chat.completions.create(
+                    model=params["model"],
+                    temperature=0,
+                    max_tokens=120,
+                    messages=[
+                        {
+                            "role": "system",
+                            "content": (
+                                "Стисни переписку магазину в 3 короткі речення українською. "
+                                "Лише факти: що дивився, розмір, місто, домовленість. Ціни не додавай."
+                            ),
+                        },
+                        {
+                            "role": "user",
+                            "content": (("Було: " + summary + "\n\n") if summary else "") + "\n".join(lines),
+                        },
+                    ],
+                )
+                fresh = _plain(resp.choices[0].message.content or "")
+                if fresh:
+                    summary = fresh[:600]
+                    db.save_agent_memory(conv_id, summary, int(older[-1].get("id") or until))
+            except Exception:
+                log.exception("memory summary")
+    if not summary:
+        return ""
+    return "Пам'ять попередньої розмови, не джерело цін: " + summary
 
 TOOLS = [
     {
@@ -197,7 +235,7 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "handoff_human",
-            "description": "Передати розмову живому менеджеру. Бот після цього замовкає.",
+            "description": "Передати розмову живому менеджеру. Повідомлення клієнту надсилає інструмент сам. Викликай, якщо клієнт просить людину, складний розмір без впевненої відповіді, опт, скаргу, повернення конкретного замовлення, брак, спір, індивідуальне замовлення, або немає достовірних даних. Не викликай через технічну помилку оплати і не замість відповіді з бази знань.",
             "parameters": {
                 "type": "object",
                 "properties": {"reason": {"type": "string"}},
@@ -293,8 +331,8 @@ TOOLS = [
     {
         "type": "function",
         "function": {
-            "name": "search_catalog",
-            "description": "Ширший пошук по каталогу й довідці. Для наявності розмірів краще find_products_by_size або check_stock.",
+            "name": "search_knowledge",
+            "description": "База знань магазину і каталог: доставка, оплата, повернення, розмір, опт, контакти, знижки, а також товари за назвою, тканиною чи кольором. Для точної наявності розміру далі check_stock.",
             "parameters": {
                 "type": "object",
                 "properties": {"query": {"type": "string"}},
@@ -407,10 +445,13 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "create_payment",
-            "description": "Створити замовлення і посилання на оплату. Викликай лише після підтвердження клієнта.",
+            "description": "Створити замовлення після вибору способу оплати клієнтом: full (онлайн) або cod (післяплата). Сам надсилає одне повідомлення. Не викликай, поки клієнт не обрав спосіб.",
             "parameters": {
                 "type": "object",
-                "properties": {"confirm": {"type": "boolean"}},
+                "properties": {
+                    "confirm": {"type": "boolean"},
+                    "method": {"type": "string", "enum": ["full", "cod"]},
+                },
                 "required": ["confirm"],
             },
         },
@@ -437,6 +478,33 @@ def _trim(data, limit: int = 3500) -> str:
     return raw
 
 
+def _lock_catalog_item(raw: dict) -> tuple[dict | None, str | None]:
+    """Ціна і назва тільки з каталогу. Модель не має права підставити свою суму."""
+    try:
+        pid = int(raw.get("product_id"))
+    except (TypeError, ValueError):
+        return None, "немає product_id з каталогу"
+    local = db.get_catalog_product(pid)
+    if not local:
+        return None, f"товар {pid} немає в каталозі"
+    try:
+        qty = int(raw.get("quantity") or 1)
+    except (TypeError, ValueError):
+        qty = 1
+    qty = min(max(qty, 1), 20)
+    item = {
+        "product_id": pid,
+        "name": local.get("name"),
+        "price": int(local.get("price") or 0),
+        "quantity": qty,
+    }
+    if raw.get("size"):
+        item["size"] = inventory.normalize_size(str(raw["size"]))
+    if item["price"] <= 0:
+        return None, f"у {item['name']} немає ціни в каталозі"
+    return item, None
+
+
 def _merge_draft(conv_id: int, patch: dict) -> dict:
     draft = db.get_draft(conv_id)
     for key, val in patch.items():
@@ -448,30 +516,85 @@ def _merge_draft(conv_id: int, patch: dict) -> dict:
     return db.save_draft(conv_id, draft)
 
 
-async def _create_payment(conv_id: int) -> dict:
+async def _save_draft(conv_id: int, patch: dict) -> dict:
+    notes: list[str] = []
+    items = patch.get("items")
+    if isinstance(items, list) and items:
+        clean = []
+        for raw in items:
+            if not isinstance(raw, dict):
+                continue
+            locked, err = _lock_catalog_item(raw)
+            if err or not locked:
+                notes.append(err or "позиція відхилена")
+                continue
+            if locked.get("size"):
+                stock = await inventory.check_stock(locked["product_id"], locked["size"], locked["quantity"])
+                if not stock.get("can_order"):
+                    notes.append(
+                        f"{locked['name']} {locked['size']}: не додано, can_order=false, "
+                        f"доступно {stock.get('available_units')}"
+                    )
+                    continue
+                if stock.get("verified") is False:
+                    notes.append(f"{locked['name']}: залишок лише з кешу, сайт не підтвердив")
+            clean.append(locked)
+        if not clean:
+            return {
+                "ok": False,
+                "error": "; ".join(notes) or "Жодна позиція не з каталогу",
+                "say": "Не кажи, що товар додано в замовлення.",
+            }
+        patch = dict(patch)
+        patch["items"] = clean
+    elif "items" in patch:
+        patch = {k: v for k, v in patch.items() if k != "items"}
+    draft = _merge_draft(conv_id, patch)
+    return {
+        "ok": True,
+        "draft": draft,
+        "notes": notes,
+        "say": "Ціни зафіксовано з каталогу. Клієнту називай тільки ці price.",
+    }
+
+
+async def _live_price(product_id: int, fallback: int) -> int:
+    try:
+        remote = await shop.product_details(product_id)
+    except Exception:
+        return fallback
+    prod = remote.get("product") if isinstance(remote, dict) else None
+    if isinstance(prod, dict) and prod.get("price") is not None:
+        try:
+            price = int(prod["price"])
+        except (TypeError, ValueError):
+            return fallback
+        if price > 0:
+            return price
+    return fallback
+
+
+async def _create_payment(conv_id: int, method: str = "full") -> dict:
     draft = db.get_draft(conv_id)
     items = draft.get("items") or []
     if not items or not draft.get("phone") or not draft.get("name"):
         return {"ok": False, "error": "У чернетці потрібні товари, ПІБ і телефон. Спочатку save_draft."}
     site_items = []
     for it in items:
-        price = int(it.get("price") or 0)
-        name = it.get("name")
-        if (not price or not name) and it.get("product_id"):
-            local = db.get_catalog_product(int(it["product_id"]))
-            if local:
-                price = price or int(local.get("price") or 0)
-                name = name or local.get("name")
-                it["price"] = price
-                it["name"] = name
-        site_items.append({
-            "product_id": it.get("product_id"),
-            "size": it.get("size"),
-            "quantity": int(it.get("quantity") or 1),
-            "price": price,
-            "name": name,
-        })
-    draft["items"] = items
+        locked, err = _lock_catalog_item(it if isinstance(it, dict) else {})
+        if err or not locked:
+            return {"ok": False, "error": err or "У чернетці є товар не з каталогу"}
+        locked["price"] = await _live_price(locked["product_id"], locked["price"])
+        if locked.get("size"):
+            stock = await inventory.check_stock(locked["product_id"], locked["size"], locked["quantity"])
+            if not stock.get("can_order"):
+                return {
+                    "ok": False,
+                    "error": f"{locked['name']} {locked['size']} зараз не можна замовити",
+                    "say": "Скажи, що цього розміру немає. Оплату не створюй і не вигадуй іншу ціну.",
+                }
+        site_items.append(locked)
+    draft["items"] = site_items
     payload = {
         "items": site_items,
         "customer": {"name": draft.get("name"), "phone": draft.get("phone")},
@@ -482,17 +605,20 @@ async def _create_payment(conv_id: int) -> dict:
             "city": draft.get("city_name"),
             "warehouse": draft.get("warehouse_name"),
         },
-        "payment": "mono",
+        "payment": "cod" if method == "cod" else "full",
         "source": "meta_inbox",
-        "comment": f"13pm Meta Inbox conversation {conv_id}",
+        "comment": (
+            f"13pm Meta Inbox conversation {conv_id}. "
+            + ("Оплата: післяплата Новою поштою." if method == "cod" else "Оплата: повна онлайн.")
+        ),
     }
     site = await shop.create_site_order(payload)
-    payment_url = site.get("payment_url") if site.get("ok") else None
+    payment_url = site.get("payment_url") if site.get("ok") and method != "cod" else None
     invoice_id = None
-    amount = sum(int(it.get("price") or 0) * int(it.get("quantity") or 1) for it in items)
+    amount = sum(int(it.get("price") or 0) * int(it.get("quantity") or 1) for it in site_items)
     if amount <= 0:
-        return {"ok": False, "error": "Немає ціни в чернетці. Уточни товар через search_catalog і збережи price."}
-    if not payment_url:
+        return {"ok": False, "error": "Немає ціни в чернетці. Уточни товар через search_knowledge і збережи price."}
+    if method != "cod" and not payment_url:
         mono = await shop.create_mono_invoice(
             amount_uah=amount,
             reference=f"inbox-{conv_id}-{int(time.time())}",
@@ -509,7 +635,14 @@ async def _create_payment(conv_id: int) -> dict:
             }
         payment_url = mono["payment_url"]
         invoice_id = mono.get("invoice_id")
-    draft["payment_url"] = payment_url
+    if method == "cod" and not site.get("ok"):
+        return {
+            "ok": False,
+            "error": site.get("error") or "Сайт не прийняв замовлення з післяплатою",
+            "say": "Не вигадуй, що замовлення оформлене. Запропонуй обрати спосіб ще раз.",
+        }
+    draft["payment_method"] = method
+    draft["payment_url"] = payment_url or ""
     draft["invoice_id"] = invoice_id
     draft["amount"] = amount
     if site.get("ok"):
@@ -524,14 +657,24 @@ async def _create_payment(conv_id: int) -> dict:
             db.save_draft(conv_id, draft)
     return {
         "ok": True,
+        "method": method,
         "payment_url": payment_url,
         "amount": amount,
         "invoice_id": invoice_id,
-        "say": "Після успішного create_payment клієнту вже піде кнопка оплати — додатковий текст не шли.",
+        "say": "Клієнту вже піде одне повідомлення про оплату. Друге не пиши і кнопку сам не дублюй.",
     }
 
 
-async def _tool(name: str, args: dict, conv: dict, inbound_mid: str | None) -> dict:
+def _payment_choice(text: str) -> str | None:
+    folded = (text or "").lower()
+    if re.search(r"pay_cod|післяплат|накладен|при отриманн|наложк", folded):
+        return "cod"
+    if "pay_full" in folded or re.search(r"онлайн оплат|повн\w*\s+оплат|оплачу онлайн|карткою", folded):
+        return "full"
+    return None
+
+
+async def _tool(name: str, args: dict, conv: dict, inbound_mid: str | None, turn: dict | None = None) -> dict:
     conv_id = conv["id"]
     try:
         if name == "react":
@@ -548,25 +691,53 @@ async def _tool(name: str, args: dict, conv: dict, inbound_mid: str | None) -> d
             return {"ok": True, "reaction": applied}
         if name == "handoff_human":
             reason = (args.get("reason") or "").lower()
-            asked = any(
-                w in reason
-                for w in ("просить людину", "хоче оператора", "живелюдин", "живого", "оператор", "менеджера")
+            blocked = any(word in reason for word in ("техні", "create_payment", "invoice", "mono api"))
+            allowed = any(
+                word in reason
+                for word in (
+                    "менеджер", "оператор", "людин", "опт", "гурт", "співпрац", "пошит", "пошив",
+                    "дроп", "поверн", "обмін", "брак", "скарг", "скарж", "конфлікт", "негатив",
+                    "індивід", "немає даних", "не впевн", "посадк", "самовивіз", "оплат", "замовлен",
+                )
             )
-            if not asked and not args.get("force"):
+            if blocked or not allowed:
                 return {
                     "ok": False,
                     "mode": "bot",
-                    "error": "Не перемикай на людину через техпомилку. Продовжуй сам або попроси клієнта повторити.",
+                    "error": "Залишайся в діалозі. Передавай людині опт, скаргу, брак, повернення, самовивіз або коли клієнт сам просить менеджера. Не через збій оплати.",
                 }
-            db.set_mode(conv_id, "human")
-            return {"ok": True, "mode": "human"}
+            sent = await _escalate(conv, (args.get("reason") or "потрібен менеджер").strip())
+            if turn is not None and sent.get("ok"):
+                turn["sent"] = True
+            return {
+                "ok": bool(sent.get("ok")),
+                "mode": "human",
+                "sent_to_customer": True,
+                "say": "Клієнту вже написано, що питання в менеджера. Друге повідомлення не шли.",
+            }
         if name == "send_customer_message":
-            return await _send_customer_message(
+            body = args.get("text") or ""
+            if turn and turn.get("sent"):
+                return {
+                    "ok": True,
+                    "skipped": True,
+                    "say": "Клієнту вже пішло повідомлення в цьому ході. Друге не шли.",
+                }
+            if re.search(r"сума до сплати|тисни кнопку|натисніть кнопку|оплата через monobank", body, re.I):
+                return {
+                    "ok": False,
+                    "skipped": True,
+                    "error": "Цей текст про оплату надсилає лише create_payment, один раз. Не дублюй його.",
+                }
+            result = await _send_customer_message(
                 conv,
-                args.get("text") or "",
+                body,
                 buttons=args.get("buttons"),
                 quick_replies=args.get("quick_replies"),
             )
+            if result.get("ok") and turn is not None:
+                turn["sent"] = True
+            return result
         if name == "send_product_photos":
             ids = []
             for raw in args.get("product_ids") or []:
@@ -616,26 +787,29 @@ async def _tool(name: str, args: dict, conv: dict, inbound_mid: str | None) -> d
                 args.get("query"),
                 12,
             )
-        if name == "search_catalog":
-            query = args.get("query") or ""
-            cards = [inventory.enrich_product_card(p) for p in db.search_catalog_text(query, 6)]
-            return {"hits": await catalog.search(query, 6), "products": cards}
+        if name in ("search_knowledge", "search_catalog"):
+            return knowledge.lookup(args.get("query") or "")
         if name == "product_details":
             pid = int(args["product_id"])
             local = db.get_catalog_product(pid) or {}
             view = {k: v for k, v in local.items() if k != "images"}
             view["photos"] = len(local.get("images") or [])
-            view["sizes_in_stock"] = inventory.enrich_product_card(local)["sizes_in_stock"]
+            view["sizes_in_stock"] = inventory.enrich_product_card(local)["sizes_in_stock"] if local else []
+            view["cite"] = "Називай лише ці поля. Не додавай щільність, підклад і заміри, якщо їх тут немає."
             remote = await shop.product_details(pid)
             if isinstance(remote, dict) and remote.get("ok"):
                 prod = remote.get("product") if isinstance(remote.get("product"), dict) else {}
+                site_price = prod.get("price")
                 remote = {
                     "ok": True,
                     "name": prod.get("name"),
-                    "price": prod.get("price"),
+                    "price": site_price,
                     "short_description": (prod.get("short_description") or "")[:400],
                 }
-            return {"local": view, "remote": remote}
+                if site_price is not None:
+                    view["price"] = site_price
+                    view["price_source"] = "site"
+            return {"local": view, "remote": remote, "say": "Якщо remote.price є — називай його, не стару ціну з пам'яті."}
         if name == "check_stock":
             return await inventory.check_stock(
                 int(args["product_id"]),
@@ -649,20 +823,57 @@ async def _tool(name: str, args: dict, conv: dict, inbound_mid: str | None) -> d
         if name == "np_warehouses":
             return await shop.np_warehouses(args.get("city_ref") or "", args.get("query"))
         if name == "save_draft":
-            return {"ok": True, "draft": _merge_draft(conv_id, args)}
+            return await _save_draft(conv_id, args)
         if name == "create_payment":
             if not args.get("confirm"):
                 return {"ok": False, "error": "Потрібне підтвердження клієнта"}
-            result = await _create_payment(conv_id)
-            if result.get("ok") and result.get("payment_url"):
-                amount = result.get("amount") or 0
+            choice = _payment_choice((turn or {}).get("user_text") or "")
+            if choice is None:
+                return {
+                    "ok": False,
+                    "need_choice": True,
+                    "error": "Клієнт ще не обрав спосіб. Запитай одним повідомленням з кнопками «Онлайн оплата» PAY_FULL і «Післяплата» PAY_COD.",
+                }
+            if turn and turn.get("sent"):
+                return {
+                    "ok": True,
+                    "skipped": True,
+                    "say": "Повідомлення клієнту вже пішло. Не надсилай оплату вдруге.",
+                }
+            draft_now = db.get_draft(conv_id)
+            if draft_now.get("payment_notified") == choice:
+                return {
+                    "ok": True,
+                    "already": True,
+                    "method": choice,
+                    "say": "Цей спосіб оплати вже надіслано. Не повторюй ні текст, ні кнопку.",
+                }
+            result = await _create_payment(conv_id, choice)
+            if not result.get("ok"):
+                return result
+            amount = result.get("amount") or 0
+            if choice == "cod":
                 sent = await _send_customer_message(
                     conv,
-                    f"Сума до сплати {amount} грн. Тисни кнопку — оплата через Monobank 💳",
+                    f"Добре, тоді післяплата. На Новій пошті буде {amount} грн, "
+                    "комісія перевізника за переказ — 2% + 20 грн. Щойно відправимо, надішлю номер ТТН.",
+                )
+            elif result.get("payment_url"):
+                sent = await _send_customer_message(
+                    conv,
+                    f"Супер, {amount} грн. Ось повна оплата онлайн — кнопка відкриє Monobank.",
                     buttons=[{"type": "web_url", "title": "Оплатити 💳", "url": result["payment_url"]}],
                 )
-                result["sent_to_customer"] = bool(sent.get("ok"))
-                result["send"] = sent
+            else:
+                return {"ok": False, "error": "Не вийшло створити посилання на оплату"}
+            result["sent_to_customer"] = bool(sent.get("ok"))
+            result["send"] = sent
+            if sent.get("ok"):
+                draft_now = db.get_draft(conv_id)
+                draft_now["payment_notified"] = choice
+                db.save_draft(conv_id, draft_now)
+                if turn is not None:
+                    turn["sent"] = True
             return result
         if name == "create_ttn":
             if not args.get("confirm"):
@@ -681,40 +892,214 @@ async def _tool(name: str, args: dict, conv: dict, inbound_mid: str | None) -> d
         return {"ok": False, "error": str(e)}
 
 
+def _money(text: str) -> set[int]:
+    return {int(match) for match in _PRICE_RE.findall(text or "")}
+
+
+def _percents(text: str) -> set[str]:
+    return {match.replace(",", ".") for match in _PCT_RE.findall(text or "")}
+
+
+async def _prefetch(text: str) -> str:
+    """Свіжі картки і наявність до генерації, щоб модель не дописувала цифри з пам'яті."""
+    size = inventory.extract_size(text)
+    try:
+        pack = knowledge.lookup(text)
+    except Exception:
+        log.exception("prefetch lookup")
+        return ""
+    products = pack.get("products") or []
+    asks_list = bool(size and re.search(r"які|наявн|в розмір|є розмір", text or "", re.I))
+    if not products and not asks_list:
+        return ""
+    lines = [
+        "Перевірені факти цього повідомлення. Називай лише ці цифри.",
+        "Не змішуй ціну і тканину різних моделей. Таблиці в сантиметрах немає — не вигадуй її.",
+    ]
+    if asks_list:
+        found = inventory.find_products_by_size(size, text, 8)
+        rows = found.get("products") or []
+        if not rows:
+            lines.append(f"У розмірі {size} за цим запитом товарів немає. Не кажи, що він є.")
+        else:
+            lines.append(f"Лише ці товари є в розмірі {size}:")
+            for row in rows:
+                lines.append(
+                    f"- {row['name']} (id {row['product_id']}): {row['price']} грн, "
+                    f"{row['available_units']} шт"
+                )
+        return "\n".join(lines)
+    for product in products[:3]:
+        facts = product.get("facts") or {}
+        bits = [f"{product.get('name')} (id {product.get('product_id')}): {product.get('price')} грн"]
+        if product.get("old_price"):
+            bits.append(f"стара ціна {product['old_price']} грн")
+        if facts.get("fabric"):
+            bits.append("тканина: " + str(facts["fabric"]))
+        if facts.get("colors"):
+            bits.append("кольори: " + ", ".join(facts["colors"]))
+        sizes = product.get("sizes_in_stock") or []
+        bits.append("розміри в каталозі: " + (", ".join(sizes) if sizes else "немає"))
+        lines.append("- " + "; ".join(bits))
+    if size and products:
+        try:
+            stock = await inventory.check_stock(int(products[0]["product_id"]), size, 1)
+        except Exception:
+            log.exception("prefetch stock")
+            stock = {}
+        if stock:
+            lines.append(
+                f"Свіжа перевірка {stock.get('name')} розмір {stock.get('size')}: "
+                f"can_order={stock.get('can_order')}, доступно {stock.get('available_units')}, "
+                f"джерело {stock.get('source')}."
+            )
+            if not stock.get("can_order"):
+                lines.append("Цього розміру зараз немає. Не кажи, що він є.")
+            if stock.get("verified") is False:
+                lines.append("Сайт не підтвердив залишок. Не гарантуй наявність.")
+    return "\n".join(lines)
+
+
+async def _scrub(client, text: str, allowed_prices: set[int], allowed_pct: set[str], photos_sent: bool, model: str) -> str:
+    if not text:
+        return text
+    if not photos_sent:
+        text = _PHOTO_LIE.sub("", text).strip()
+    unknown_price = [int(n) for n in _PRICE_RE.findall(text) if int(n) not in allowed_prices]
+    unknown_pct = [raw for raw in _PCT_RE.findall(text) if raw.replace(",", ".") not in allowed_pct]
+    if unknown_price or unknown_pct:
+        try:
+            resp = await client.chat.completions.create(
+                model=model,
+                temperature=0,
+                messages=[
+                    {
+                        "role": "system",
+                        "content": (
+                            "Виправ відповідь консультанта 13pm. Прибери суми в грн і відсотки, яких немає в дозволених. "
+                            "Не додавай нових цифр, моделей і характеристик. Українською, на Ви, 1–3 речення. "
+                            "Якщо ціну довелося прибрати — напиши, що назвете її з картки товару, без вигаданого числа."
+                        ),
+                    },
+                    {
+                        "role": "user",
+                        "content": (
+                            f"Дозволені суми грн: {sorted(allowed_prices)}\n"
+                            f"Дозволені відсотки: {sorted(allowed_pct)}\n\n{text}"
+                        ),
+                    },
+                ],
+            )
+            rewritten = _plain(resp.choices[0].message.content or "")
+            if rewritten:
+                text = rewritten
+        except Exception:
+            log.exception("scrub rewrite")
+
+    def price_repl(match: re.Match) -> str:
+        return match.group(0) if int(match.group(1)) in allowed_prices else "уточнимо ціну"
+
+    def pct_repl(match: re.Match) -> str:
+        return match.group(0) if match.group(1).replace(",", ".") in allowed_pct else ""
+
+    text = _PRICE_RE.sub(price_repl, text)
+    text = _PCT_RE.sub(pct_repl, text)
+    return _plain(text)
+
+
+async def _escalate(conv: dict, reason: str) -> dict:
+    """Ставить чат у чергу менеджера і пише клієнту одне повідомлення."""
+    db.mark_needs_human(conv["id"], reason)
+    if _notify:
+        _notify(conv["id"])
+    return await _send_customer_message(conv, handoff.customer_text())
+
+
 async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | None = None) -> str | None:
+    reason = handoff.detect(text)
+    if reason:
+        await _escalate(conv, reason)
+        return {"handled": True}
     if not cfg.openai_api_key:
         return None
     from openai import AsyncOpenAI
     client = AsyncOpenAI(api_key=cfg.openai_api_key)
-    messages = [{"role": "system", "content": SYSTEM}]
-    for m in history[-16:]:
+    params = agent_params()
+    messages = [{"role": "system", "content": system_prompt(params)}]
+    window = params["memory_messages"]
+    if params["memory_enabled"]:
+        try:
+            note = await _refresh_memory(client, params, conv["id"], history)
+            if note:
+                messages.append({"role": "system", "content": note})
+        except Exception:
+            log.exception("memory")
+    for m in history[-window:]:
         role = "assistant" if m.get("direction") == "out" else "user"
         body = (m.get("text") or "").strip()
         if body:
             messages.append({"role": role, "content": body[:1500]})
     if not messages or messages[-1].get("content") != text:
         messages.append({"role": "user", "content": text})
+    ctx = ""
+    facts = ""
+    try:
+        ctx = knowledge.context_for(text)
+        messages.append({"role": "system", "content": ctx})
+    except Exception:
+        log.exception("knowledge context")
+    try:
+        facts = await _prefetch(text)
+        if facts:
+            messages.append({"role": "system", "content": facts})
+    except Exception:
+        log.exception("prefetch")
+    allowed_prices = _money(ctx) | _money(facts)
+    allowed_pct = _percents(ctx) | _percents(facts)
+    try:
+        for article in knowledge.search(text, 3):
+            allowed_prices |= _money(article.get("body") or "")
+            allowed_pct |= _percents(article.get("body") or "")
+    except Exception:
+        log.exception("allowed facts")
+    if any((m.get("direction") == "out" and (m.get("text") or "").strip()) for m in history):
+        messages.append({
+            "role": "system",
+            "content": (
+                "У цьому чаті ти вже відповідав. Не вітайся знову і не представляйся. "
+                "Ціни з попередніх своїх повідомлень не повторюй, якщо їх немає у свіжих фактах."
+            ),
+        })
     draft = db.get_draft(conv["id"])
     if draft:
         messages.append({"role": "system", "content": "Поточна чернетка: " + _trim(draft, 1200)})
+        allowed_prices |= _money(_trim(draft, 1200))
     hint = inventory.message_hints(text)
     if hint:
         messages.append({"role": "system", "content": hint})
 
     already_sent = False
-    for _ in range(8):
+    photos_sent = False
+    turn = {"sent": False, "user_text": text}
+    for _ in range(6):
         resp = await client.chat.completions.create(
-            model=cfg.openai_model,
+            model=params["model"],
             messages=messages,
             tools=TOOLS,
-            temperature=0.45,
+            temperature=params["temperature"],
+            top_p=params["top_p"],
+            max_tokens=params["max_tokens"],
+            presence_penalty=params["presence_penalty"],
+            frequency_penalty=params["frequency_penalty"],
         )
         msg = resp.choices[0].message
         if not msg.tool_calls:
-            # Якщо вже слали клієнту кнопки/оплату — друге повідомлення їх зіб’є.
             if already_sent:
-                return None
-            return _plain(msg.content or "") or None
+                return {"handled": True}
+            cleaned = await _scrub(
+                client, _plain(msg.content or ""), allowed_prices, allowed_pct, photos_sent, params["model"],
+            )
+            return cleaned or None
         messages.append({
             "role": "assistant",
             "content": msg.content or "",
@@ -732,16 +1117,21 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
                 args = json.loads(tc.function.arguments or "{}")
             except ValueError:
                 args = {}
-            result = await _tool(tc.function.name, args, conv, inbound_mid)
+            result = await _tool(tc.function.name, args, conv, inbound_mid, turn)
+            blob = _trim(result)
+            allowed_prices |= _money(blob)
+            allowed_pct |= _percents(blob)
             if tc.function.name in ("send_customer_message", "create_payment") and result.get("ok"):
                 already_sent = True
             if result.get("sent_to_customer"):
                 already_sent = True
+            if tc.function.name == "send_product_photos" and result.get("ok") and result.get("sent"):
+                photos_sent = True
             messages.append({
                 "role": "tool",
                 "tool_call_id": tc.id,
-                "content": _trim(result),
+                "content": blob,
             })
     if already_sent:
-        return None
+        return {"handled": True}
     return "Зараз не можу завершити відповідь. Напишіть, будь ласка, ще раз коротко, що потрібно."

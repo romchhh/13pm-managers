@@ -62,16 +62,60 @@ async def fetch_store() -> dict:
 
 
 async def fetch_page_text(path: str) -> str:
+    section = await fetch_page_section(path, "")
+    return section
+
+
+def _html_to_text(html: str) -> str:
+    import html as html_lib
+
+    text = re.sub(r"(?is)<script[^>]*>.*?</script>", " ", html)
+    text = re.sub(r"(?is)<style[^>]*>.*?</style>", " ", text)
+    text = re.sub(r"(?is)<br\s*/?>", "\n", text)
+    text = re.sub(r"(?is)</(p|div|li|h1|h2|h3|tr|section|article)>", "\n", text)
+    text = re.sub(r"(?is)<[^>]+>", " ", text)
+    text = html_lib.unescape(text)
+    lines = []
+    for line in text.splitlines():
+        line = re.sub(r"[ \t]+", " ", line).strip()
+        if line:
+            lines.append(line)
+    return "\n".join(lines)
+
+
+async def fetch_page_section(path: str, start: str = "") -> str:
+    """Текст сторінки без меню. start — заголовок, з якого починається зміст."""
     async with _client() as c:
         r = await c.get(f"{cfg.site_url}{path}", headers={"Accept": "text/html"})
         if r.status_code >= 400:
             return ""
         html = r.text
-    text = re.sub(r"(?is)<script[^>]*>.*?</script>", " ", html)
-    text = re.sub(r"(?is)<style[^>]*>.*?</style>", " ", text)
-    text = re.sub(r"(?is)<[^>]+>", " ", text)
-    text = re.sub(r"\s+", " ", text).strip()
-    return text[:6000]
+    blob = _html_to_text(html)
+    if not start:
+        return blob[:6000]
+    positions = []
+    cursor = 0
+    while True:
+        found = blob.find(start, cursor)
+        if found < 0:
+            break
+        positions.append(found)
+        cursor = found + len(start)
+    if not positions:
+        return ""
+    chosen = positions[-1]
+    for index in positions:
+        window = blob[index:index + 220]
+        if "Меню" in window or "Каталог та розділи" in window:
+            continue
+        chosen = index
+        break
+    body = blob[chosen:]
+    for marker in ("Підписатися на розсилку", "created by telebots"):
+        cut = body.find(marker)
+        if cut > 500:
+            body = body[:cut]
+    return body[:5000].strip()
 
 
 async def product_details(product_id: int) -> dict:
@@ -255,10 +299,19 @@ async def create_site_order(payload: dict) -> dict:
         }
 
 
+def _order_payment_type(payload: dict) -> str:
+    raw = str(payload.get("payment_type") or payload.get("payment") or "full").lower()
+    if raw in {"cod", "postpay", "cash", "cash_on_delivery", "післяплата"}:
+        return "cod"
+    if raw == "prepay":
+        return "prepay"
+    return "full"
+
+
 def _site_order_body(payload: dict) -> dict:
     if payload.get("customer_name") and payload.get("phone_number") and payload.get("items"):
         body = dict(payload)
-        body.setdefault("payment_type", "full")
+        body.setdefault("payment_type", _order_payment_type(payload))
         body.setdefault("delivery_method", "nova_poshta_branch")
         return body
     customer = payload.get("customer") or {}
@@ -284,7 +337,7 @@ def _site_order_body(payload: dict) -> dict:
         "city": delivery.get("city") or delivery.get("city_name") or "",
         "post_office": delivery.get("warehouse") or delivery.get("post_office") or "",
         "comment": payload.get("comment") or "Замовлення з чату 13pm",
-        "payment_type": "full",
+        "payment_type": _order_payment_type(payload),
         "items": items,
         "nova_poshta_city_ref": delivery.get("cityRef") or delivery.get("city_ref") or "",
         "nova_poshta_warehouse_ref": delivery.get("warehouseRef") or delivery.get("warehouse_ref") or "",

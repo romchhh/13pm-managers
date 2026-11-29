@@ -40,14 +40,41 @@ def _products_from_feed(payload) -> list[dict]:
         availability = raw.get("availability") or {}
         taxonomy = raw.get("taxonomy") or {}
         content = raw.get("content_plain") or raw.get("content") or {}
+        if not isinstance(content, dict):
+            content = {}
         urls = raw.get("urls") or {}
+        flags = raw.get("flags") or {}
+        variants = raw.get("variants") or {}
         price = raw.get("price") if raw.get("price") is not None else pricing.get("price")
         old = raw.get("old_price") if raw.get("old_price") is not None else pricing.get("old_price")
         stock = raw.get("stock") if raw.get("stock") is not None else availability.get("stock_units")
         in_stock = raw.get("in_stock") if "in_stock" in raw else availability.get("in_stock", (stock or 0) > 0)
         cats = taxonomy.get("categories") or []
         category = raw.get("category_name") or (cats[0].get("name") if cats else "") or ""
-        desc = (content.get("description") or raw.get("description") or content.get("short_description") or "").strip()
+        short = (content.get("short_description") or "").strip()
+        desc = (content.get("description") or raw.get("description") or "").strip()
+        fabric = (content.get("fabric_composition") or "").strip()
+        lining = (content.get("lining_description") or "").strip()
+        colors = []
+        color_uk = {
+            "black": "чорний",
+            "blue": "синій",
+            "olive": "олива",
+            "navy": "темно-синій",
+            "white": "білий",
+            "grey": "сірий",
+            "gray": "сірий",
+            "khaki": "хакі",
+            "coyote": "койот",
+        }
+        for color in variants.get("colors") or []:
+            if isinstance(color, dict) and color.get("name"):
+                name = str(color["name"])
+                colors.append(name)
+                uk = color_uk.get(name.lower())
+                if uk and uk not in colors:
+                    colors.append(uk)
+        description = " ".join(part for part in (short, desc, fabric, lining) if part)
         url = urls.get("product") or shop.product_url(slug, pid)
         images = _image_urls(raw)
         products.append({
@@ -60,9 +87,21 @@ def _products_from_feed(payload) -> list[dict]:
             "in_stock": bool(in_stock),
             "category": category,
             "sizes": _sizes(raw),
-            "description": desc[:4000],
+            "description": description[:4000],
             "url": url,
             "images": images,
+            "facts": {
+                "article": raw.get("article") or "",
+                "summary": (raw.get("summary") or "")[:500],
+                "short": short[:500],
+                "fabric": fabric,
+                "lining": lining,
+                "colors": colors,
+                "discount_percentage": pricing.get("discount_percentage"),
+                "free_delivery": bool(flags.get("free_delivery_badge")),
+                "is_hit": bool(flags.get("is_hit")),
+                "is_new": bool(flags.get("is_new")),
+            },
         })
     return products
 
@@ -168,12 +207,17 @@ async def sync_catalog() -> dict:
             f"{s['label']} ({s['stock']})" if s.get("stock") is not None else s["label"]
             for s in (p.get("sizes") or []) if s.get("label")
         )
+        facts = p.get("facts") or {}
+        colors = ", ".join(facts.get("colors") or []) or "—"
         text = (
             f"id {p['id']}. {p['name']}. Категорія: {p.get('category') or '—'}. "
-            f"Ціна: {p['price']} грн. Наявність: {'так' if p['in_stock'] else 'ні'}, залишок {p['stock']}. "
+            f"Ціна: {p['price']} грн. "
+            f"{'Стара ціна: ' + str(p['old_price']) + ' грн. ' if p.get('old_price') else ''}"
+            f"Кольори: {colors}. Тканина: {facts.get('fabric') or '—'}. "
+            f"Наявність: {'так' if p['in_stock'] else 'ні'}, залишок {p['stock']}. "
             f"Розміри: {sizes or 'без розмірної сітки'}. "
             f"Фото: {len(p.get('images') or [])} шт, показувати через send_product_photos, не посиланням. "
-            f"{p.get('description') or ''}"
+            f"{facts.get('short') or ''} {p.get('description') or ''}"
         )
         for i, part in enumerate(_chunk(text)):
             product_chunks.append({"ref": f"{p['id']}:{i}", "text": part})
@@ -209,9 +253,23 @@ async def sync_catalog() -> dict:
         log.exception("store pages")
     if info_chunks:
         await _store_chunks("site", info_chunks)
-    log.info("Каталог: %s товарів, %s product chunks, %s site chunks",
-             len(products), len(product_chunks), len(info_chunks))
-    return {"ok": True, "products": len(products), "chunks": len(product_chunks) + len(info_chunks)}
+    from . import knowledge
+    kb = await knowledge.refresh_from_site()
+    kb_chunks = [
+        {"ref": article["id"], "text": f"{article['title']}. {article['body']}"}
+        for article in knowledge.articles()
+    ]
+    await _store_chunks("knowledge", kb_chunks)
+    log.info(
+        "Каталог: %s товарів, %s product chunks, %s site chunks, knowledge %s",
+        len(products), len(product_chunks), len(info_chunks), kb.get("updated"),
+    )
+    return {
+        "ok": True,
+        "products": len(products),
+        "chunks": len(product_chunks) + len(info_chunks) + len(kb_chunks),
+        "knowledge": kb,
+    }
 
 
 async def search(query: str, limit: int = 6) -> list[dict]:
@@ -246,14 +304,21 @@ async def search(query: str, limit: int = 6) -> list[dict]:
                 hits.append(hit)
     if hits:
         return hits
+    from . import knowledge
+    articles = knowledge.search(q, 2)
+    policy = [{
+        "score": 1,
+        "source": "knowledge",
+        "text": f"{article['title']}. {article['body'][:700]}",
+    } for article in articles]
     products = db.search_catalog_text(q, limit)
-    return [{
+    product_hits = [{
         "score": 1,
         "source": "product",
         "text": (
             f"{p['name']} — {p['price']} грн, "
             f"{'в наявності' if p['in_stock'] else 'немає'} ({p['stock']} шт). "
-            f"Фото: {len(p.get('images') or [])}. "
+            f"Тканина: {(p.get('facts') or {}).get('fabric') or '—'}. "
             f"{(p.get('description') or '')[:280]}"
         ),
         "product_id": p["id"],
@@ -262,3 +327,4 @@ async def search(query: str, limit: int = 6) -> list[dict]:
             for s in inventory.enrich_product_card(p)["sizes_in_stock"]
         ],
     } for p in products]
+    return policy + product_hits

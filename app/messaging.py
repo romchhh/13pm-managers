@@ -6,6 +6,10 @@ import re
 from .config import cfg
 
 _BTN_TITLE_MAX = 20
+# Ліміт підпису кнопки в Messenger/Instagram — 20 символів.
+SIZE_HELP_TITLE = "Підібрати мій розмір"
+SIZE_HELP_PAYLOAD = "SIZE_HELP"
+_SIZE_LABEL = re.compile(r"^(?:xs|s|m|l|xl|xxl|2xl|3xl|4xl)$", re.I)
 
 
 def clip_title(title: str | None, fallback: str = "Відкрити") -> str:
@@ -35,12 +39,38 @@ def normalize_buttons(buttons: list[dict] | None) -> list[dict]:
             })
         if len(out) >= 3:
             break
-    return out
+    unique = []
+    seen = set()
+    for button in out:
+        key = (button.get("type"), button.get("url") or button.get("payload") or button.get("title"))
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(button)
+    return unique
+
+
+def _is_size_choice(item: dict) -> bool:
+    title = (item.get("title") or "").strip().lower()
+    payload = str(item.get("payload") or "")
+    if _SIZE_LABEL.match(title):
+        return True
+    return payload.startswith("SIZE_") and payload != SIZE_HELP_PAYLOAD
+
+
+def with_size_help(items: list[dict] | None) -> list[dict]:
+    """Поруч із варіантами розміру завжди є кнопка підбору."""
+    rows = [item for item in (items or []) if isinstance(item, dict)]
+    if not any(_is_size_choice(item) for item in rows):
+        return rows
+    if any(str(item.get("payload") or "") == SIZE_HELP_PAYLOAD for item in rows):
+        return rows
+    return rows + [{"title": SIZE_HELP_TITLE, "payload": SIZE_HELP_PAYLOAD}]
 
 
 def normalize_quick_replies(items: list[dict] | None) -> list[dict]:
     out = []
-    for raw in items or []:
+    for raw in with_size_help(items):
         title = raw.get("title")
         if not title:
             continue
@@ -76,7 +106,7 @@ def enrich_reply(text: str, draft: dict | None = None) -> tuple[str, list[dict],
 
     pay = (draft.get("payment_url") or "").strip()
     pay_in_text = pay and pay in t
-    pay_context = pay and re.search(r"(оплат|сума|грн|замовлен|рахунок|mono)", t, re.I)
+    pay_context = pay and re.search(r"(оплат|рахунок|mono|monobank)", t, re.I)
     if pay and (pay_in_text or pay_context):
         if not any(b.get("url") == pay for b in buttons):
             buttons.append({"type": "web_url", "title": "Оплатити 💳", "url": pay})
@@ -120,7 +150,13 @@ def enrich_reply(text: str, draft: dict | None = None) -> tuple[str, list[dict],
                 {"title": "M", "payload": "SIZE_M"},
                 {"title": "L", "payload": "SIZE_L"},
                 {"title": "XL", "payload": "SIZE_XL"},
+                {"title": SIZE_HELP_TITLE, "payload": SIZE_HELP_PAYLOAD},
             ])
+        elif (
+            re.search(r"як[иі]\w*\s+розмір|обері\w*\s+розмір", t, re.I)
+            or len(set(re.findall(r"\b(XS|S|M|L|XL|XXL|2XL|3XL|4XL)\b", t, re.I))) >= 2
+        ):
+            quick.append({"title": SIZE_HELP_TITLE, "payload": SIZE_HELP_PAYLOAD})
 
     return t, normalize_buttons(buttons), normalize_quick_replies(quick)
 

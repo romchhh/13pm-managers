@@ -3,6 +3,17 @@
 DEFAULT_SETTINGS = {
     "auto_reply_enabled": True,
     "ai_manager_enabled": True,
+    "agent": {
+        "name": "Максим",
+        "model": "",
+        "temperature": 0.4,
+        "top_p": 0.9,
+        "max_tokens": 320,
+        "presence_penalty": 0.3,
+        "frequency_penalty": 0.2,
+        "memory_messages": 8,
+        "memory_enabled": True,
+    },
     "channels": {
         "facebook": {
             "welcome": "Привіт! 👋 Це магазин тактичного одягу 13pm tactic. Напишіть, що шукаєте — допоможемо з розміром і замовленням.",

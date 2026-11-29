@@ -65,9 +65,24 @@ CREATE TABLE IF NOT EXISTS rag_chunks (
     updated_at INTEGER NOT NULL,
     UNIQUE(source, ref)
 );
+CREATE TABLE IF NOT EXISTS knowledge_articles (
+    id TEXT PRIMARY KEY,
+    topic TEXT NOT NULL,
+    title TEXT NOT NULL,
+    tags TEXT NOT NULL,
+    body TEXT NOT NULL,
+    origin TEXT NOT NULL DEFAULT 'static',
+    updated_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS agent_drafts (
     conversation_id INTEGER PRIMARY KEY,
     data TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS agent_memory (
+    conversation_id INTEGER PRIMARY KEY,
+    summary TEXT NOT NULL DEFAULT '',
+    until_id INTEGER NOT NULL DEFAULT 0,
     updated_at INTEGER NOT NULL
 );
 """
@@ -104,6 +119,12 @@ def init_db() -> None:
         cat_cols = {r[1] for r in c.execute("PRAGMA table_info(catalog_products)").fetchall()}
         if cat_cols and "images" not in cat_cols:
             c.execute("ALTER TABLE catalog_products ADD COLUMN images TEXT")
+        if cat_cols and "facts" not in cat_cols:
+            c.execute("ALTER TABLE catalog_products ADD COLUMN facts TEXT")
+        if "needs_human" not in cols:
+            c.execute("ALTER TABLE conversations ADD COLUMN needs_human INTEGER NOT NULL DEFAULT 0")
+        if "handoff_reason" not in cols:
+            c.execute("ALTER TABLE conversations ADD COLUMN handoff_reason TEXT")
 
 
 def now() -> int:
@@ -134,7 +155,12 @@ def get_conversation(conv_id: int) -> dict | None:
         return dict(row) if row else None
 
 
-def list_conversations(channel: str | None = None, q: str | None = None, unread_only: bool = False) -> list[dict]:
+def list_conversations(
+    channel: str | None = None,
+    q: str | None = None,
+    unread_only: bool = False,
+    needs_human_only: bool = False,
+) -> list[dict]:
     sql = "SELECT * FROM conversations WHERE 1=1"
     args: list = []
     if channel in ("facebook", "instagram"):
@@ -142,12 +168,14 @@ def list_conversations(channel: str | None = None, q: str | None = None, unread_
         args.append(channel)
     if unread_only:
         sql += " AND unread>0"
+    if needs_human_only:
+        sql += " AND needs_human=1"
     if q:
         like = f"%{q.strip()}%"
         sql += (" AND (name LIKE ? OR username LIKE ? OR external_id LIKE ? OR last_text LIKE ?"
                 " OR id IN (SELECT conversation_id FROM messages WHERE text LIKE ?))")
         args += [like] * 5
-    sql += " ORDER BY last_message_at DESC LIMIT 300"
+    sql += " ORDER BY needs_human DESC, last_message_at DESC LIMIT 300"
     with conn() as c:
         return [dict(r) for r in c.execute(sql, args).fetchall()]
 
@@ -180,7 +208,42 @@ def repair_conversation_previews() -> int:
 
 def set_mode(conv_id: int, mode: str) -> None:
     with conn() as c:
-        c.execute("UPDATE conversations SET mode=? WHERE id=?", (mode, conv_id))
+        if mode == "bot":
+            c.execute(
+                "UPDATE conversations SET mode='bot', needs_human=0, handoff_reason='' WHERE id=?",
+                (conv_id,),
+            )
+        else:
+            c.execute("UPDATE conversations SET mode='human' WHERE id=?", (conv_id,))
+
+
+def mark_needs_human(conv_id: int, reason: str) -> None:
+    with conn() as c:
+        c.execute(
+            "UPDATE conversations SET mode='human', needs_human=1, handoff_reason=? WHERE id=?",
+            ((reason or "потрібен менеджер")[:200], conv_id),
+        )
+
+
+def flag_needs_human(conv_id: int) -> None:
+    """Нове повідомлення в чаті, який уже на людині."""
+    with conn() as c:
+        c.execute("UPDATE conversations SET needs_human=1 WHERE id=?", (conv_id,))
+
+
+def clear_needs_human(conv_id: int) -> None:
+    with conn() as c:
+        c.execute("UPDATE conversations SET needs_human=0 WHERE id=?", (conv_id,))
+
+
+def has_recent_outbound(conv_id: int, seconds: int = 180) -> bool:
+    with conn() as c:
+        row = c.execute(
+            "SELECT 1 FROM messages WHERE conversation_id=? AND direction='out' "
+            "AND sender IN ('bot','operator') AND created_at>=? LIMIT 1",
+            (conv_id, now() - seconds),
+        ).fetchone()
+        return bool(row)
 
 
 def mark_read(conv_id: int) -> None:
@@ -563,6 +626,8 @@ def get_settings() -> dict:
             saved = json.loads(row["value"])
             data["auto_reply_enabled"] = bool(saved.get("auto_reply_enabled", True))
             data["ai_manager_enabled"] = bool(saved.get("ai_manager_enabled", True))
+            saved_agent = saved.get("agent") if isinstance(saved.get("agent"), dict) else {}
+            data["agent"].update({k: v for k, v in saved_agent.items() if k in data["agent"] and v is not None})
             for ch in ("facebook", "instagram"):
                 if ch in saved.get("channels", {}):
                     data["channels"][ch].update(saved["channels"][ch])
@@ -588,6 +653,12 @@ def _decode_product(row) -> dict:
             item[key] = json.loads(item.get(key) or "[]")
         except (ValueError, TypeError):
             item[key] = []
+    try:
+        item["facts"] = json.loads(item.get("facts") or "{}")
+    except (ValueError, TypeError):
+        item["facts"] = {}
+    if not isinstance(item["facts"], dict):
+        item["facts"] = {}
     item["in_stock"] = bool(item.get("in_stock"))
     return item
 
@@ -598,14 +669,15 @@ def replace_catalog(products: list[dict]) -> int:
         c.execute("DELETE FROM catalog_products")
         for p in products:
             c.execute(
-                "INSERT INTO catalog_products(id, slug, name, price, old_price, stock, in_stock, category, sizes, description, url, images, updated_at)"
-                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO catalog_products(id, slug, name, price, old_price, stock, in_stock, category, sizes, description, url, images, facts, updated_at)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     p["id"], p.get("slug"), p.get("name"), p.get("price"), p.get("old_price"),
                     p.get("stock"), 1 if p.get("in_stock") else 0, p.get("category"),
                     json.dumps(p.get("sizes") or [], ensure_ascii=False),
                     p.get("description") or "", p.get("url"),
-                    json.dumps(p.get("images") or [], ensure_ascii=False), ts,
+                    json.dumps(p.get("images") or [], ensure_ascii=False),
+                    json.dumps(p.get("facts") or {}, ensure_ascii=False), ts,
                 ),
             )
     return len(products)
@@ -623,24 +695,95 @@ def get_catalog_product(product_id: int) -> dict | None:
     return _decode_product(row) if row else None
 
 
+_SEARCH_STOP = {
+    "який", "яка", "яке", "які", "якого", "мене", "мені", "мій", "моя", "моє", "ваш", "ваша",
+    "є", "чи", "для", "що", "це", "на", "по", "та", "і", "в", "у", "з", "із", "як", "або",
+    "будь", "ласка", "можна", "хочу", "треба", "підкажіть", "підкажи", "добрий", "день",
+    "привіт", "вітаю", "будьласка", "товар", "товари", "модель", "моделі",
+}
+
+
+def _search_stem(token: str) -> str:
+    for suf in ("ами", "ями", "ого", "ему", "ою", "ею", "ах", "ях", "ів", "їв", "ами", "ий", "ій", "ою"):
+        if len(token) - len(suf) >= 4 and token.endswith(suf):
+            return token[: -len(suf)]
+    if len(token) >= 5 and token[-1] in "аеєиіїйоуюя":
+        return token[:-1]
+    return token
+
+
+_SEARCH_FOLDS = (
+    ("вольфхарт", "wolfhart"),
+    ("софтшелл", "softshell"),
+    ("софтшел", "softshell"),
+    ("ріпстоп", "ripstop"),
+    ("рипстоп", "ripstop"),
+    ("браво", "bravo"),
+    ("альфа", "alpha"),
+    ("дельта", "delta"),
+    ("вольф", "wolf"),
+    ("вульф", "wolf"),
+)
+
+
+def _search_tokens(query: str) -> list[str]:
+    raw = (query or "").lower().replace("ё", "е").replace("'", " ")
+    for src, dst in _SEARCH_FOLDS:
+        raw = raw.replace(src, dst)
+    raw = "".join(ch if ch.isalnum() or ch.isspace() else " " for ch in raw)
+    out = []
+    for token in raw.split():
+        if token in _SEARCH_STOP or len(token) < 3:
+            continue
+        stem = _search_stem(token)
+        if stem and stem not in out:
+            out.append(stem)
+    return out
+
+
 def search_catalog_text(query: str, limit: int = 8) -> list[dict]:
     q = (query or "").strip().lower()
     if not q:
         return []
-    tokens = [t for t in q.replace("'", " ").split() if len(t) >= 2]
+    tokens = _search_tokens(q)
+    if not tokens:
+        tokens = [t for t in q.split() if len(t) >= 2][:4]
     scored = []
     for p in list_catalog():
-        blob = " ".join([
-            p.get("name") or "", p.get("category") or "", p.get("slug") or "", p.get("description") or "",
+        facts = p.get("facts") or {}
+        name = (p.get("name") or "").lower()
+        category = (p.get("category") or "").lower()
+        fabric = str(facts.get("fabric") or "").lower()
+        extra = " ".join([
+            p.get("slug") or "",
+            p.get("description") or "",
+            str(facts.get("short") or ""),
+            str(facts.get("summary") or ""),
+            " ".join(facts.get("colors") or []),
+            str(facts.get("article") or ""),
         ]).lower()
-        if q in blob:
-            score = 5
-        else:
-            score = sum(1 for t in tokens if t in blob)
-        if score:
-            scored.append((score, p))
-    scored.sort(key=lambda x: (-x[0], x[1].get("name") or ""))
-    return [p for _, p in scored[:limit]]
+        score = 0
+        name_hits = 0
+        for token in tokens:
+            if token in name:
+                score += 6
+                name_hits += 1
+            elif token in category:
+                score += 3
+            elif token in fabric:
+                score += 4
+            elif token in extra:
+                score += 1
+        if tokens and name_hits == len(tokens):
+            score += 8
+        if q and q in name:
+            score += 10
+        if "комплект" in name and "комплект" not in q:
+            score -= 7
+        if score > 0:
+            scored.append((score, name, p))
+    scored.sort(key=lambda x: (-x[0], x[1]))
+    return [p for _, _, p in scored[:limit]]
 
 
 def replace_chunks(source: str, chunks: list[dict]) -> None:
@@ -671,6 +814,52 @@ def list_chunks() -> list[dict]:
     return out
 
 
+def _decode_article(row) -> dict:
+    item = dict(row)
+    try:
+        item["tags"] = json.loads(item.get("tags") or "[]")
+    except (ValueError, TypeError):
+        item["tags"] = []
+    return item
+
+
+def list_knowledge() -> list[dict]:
+    with conn() as c:
+        rows = c.execute(
+            "SELECT id, topic, title, tags, body, origin, updated_at FROM knowledge_articles ORDER BY topic, id"
+        ).fetchall()
+    return [_decode_article(r) for r in rows]
+
+
+def upsert_knowledge(articles: list[dict], origin: str = "static") -> int:
+    """Статичні статті не затирають текст, який уже підтягнуто з сайту."""
+    current = {a["id"]: a for a in list_knowledge()}
+    ts = now()
+    written = 0
+    with conn() as c:
+        for article in articles:
+            prev = current.get(article["id"])
+            if prev and prev.get("origin") == "site" and origin == "static":
+                continue
+            c.execute(
+                "INSERT INTO knowledge_articles(id, topic, title, tags, body, origin, updated_at)"
+                " VALUES(?,?,?,?,?,?,?)"
+                " ON CONFLICT(id) DO UPDATE SET topic=excluded.topic, title=excluded.title,"
+                " tags=excluded.tags, body=excluded.body, origin=excluded.origin, updated_at=excluded.updated_at",
+                (
+                    article["id"],
+                    article.get("topic") or "general",
+                    article["title"],
+                    json.dumps(article.get("tags") or [], ensure_ascii=False),
+                    article["body"],
+                    origin,
+                    ts,
+                ),
+            )
+            written += 1
+    return written
+
+
 def get_draft(conversation_id: int) -> dict:
     with conn() as c:
         row = c.execute("SELECT data FROM agent_drafts WHERE conversation_id=?", (conversation_id,)).fetchone()
@@ -690,3 +879,24 @@ def save_draft(conversation_id: int, data: dict) -> dict:
             (conversation_id, json.dumps(data, ensure_ascii=False), now()),
         )
     return data
+
+
+def get_agent_memory(conversation_id: int) -> dict:
+    with conn() as c:
+        row = c.execute(
+            "SELECT summary, until_id FROM agent_memory WHERE conversation_id=?",
+            (conversation_id,),
+        ).fetchone()
+    if not row:
+        return {"summary": "", "until_id": 0}
+    return {"summary": row["summary"] or "", "until_id": int(row["until_id"] or 0)}
+
+
+def save_agent_memory(conversation_id: int, summary: str, until_id: int) -> None:
+    with conn() as c:
+        c.execute(
+            "INSERT INTO agent_memory(conversation_id, summary, until_id, updated_at) VALUES(?,?,?,?)"
+            " ON CONFLICT(conversation_id) DO UPDATE SET summary=excluded.summary,"
+            " until_id=excluded.until_id, updated_at=excluded.updated_at",
+            (conversation_id, (summary or "")[:800], int(until_id or 0), now()),
+        )
