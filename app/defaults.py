@@ -6,12 +6,12 @@ DEFAULT_SETTINGS = {
     "agent": {
         "name": "Максим",
         "model": "",
-        "temperature": 0.4,
+        "temperature": 0.45,
         "top_p": 0.9,
-        "max_tokens": 320,
-        "presence_penalty": 0.3,
-        "frequency_penalty": 0.2,
-        "memory_messages": 8,
+        "max_tokens": 480,
+        "presence_penalty": 0.25,
+        "frequency_penalty": 0.15,
+        "memory_messages": 12,
         "memory_enabled": True,
     },
     "channels": {

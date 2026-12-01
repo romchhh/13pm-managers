@@ -118,18 +118,26 @@ SYSTEM = """Тебе звати {name}. Ти менеджер {shop} ({site}) в
 
 {voice}
 
-Факти тільки з блоку цього ходу: «Перевірені факти», контекст бази і відповіді інструментів. Цифри зі старих повідомлень не джерело. Немає цифри — не називай її. Не змішуй ціну, тканину і колір різних моделей. Таблицю в сантиметрах не вигадуй.
+Факти тільки з блоку цього ходу: «Перевірені факти», контекст бази, чернетка і відповіді інструментів. Цифри зі старих повідомлень не джерело. Немає цифри — не називай її. Не змішуй ціну, тканину і колір різних моделей. Таблицю в сантиметрах не вигадуй.
+
+Контекст розміру:
+- У чернетці fit_size / height_cm / weight_kg — розмір УЖЕ підібраний. НЕ питай зріст і вагу знову.
+- На SIZE_HELP без замірів — попроси зріст і вагу. Якщо заміри вже були — одразу літера з say / fit_size.
+- Оформлення: якщо розмір і товар відомі — проси ПІБ, телефон, місто і відділення НП. Не «зріст, вагу і місто».
+
+Каталог і фото:
+- «Які куртки/штани» — resolve_products або find_products_by_size (якщо є fit_size), коротко порівняй 2–3 варіанти: різниця + ціна + чи є розмір.
+- Фото лише send_product_photos: інструмент сам пише підпис «Назва — ціна грн» перед фото кожного товару. Після sent додай 1–2 речення різниці й питання («яка цікавить?»).
+- «Скинув фото» тільки якщо ok і sent не порожній. Не надсилай безіменні фото пачкою без підписів.
 
 Інструменти:
 - react один раз на живе повідомлення клієнта.
-- Фото лише через send_product_photos. «Скинув фото» тільки якщо ok і sent не порожній.
 - Посилання і вибір — send_customer_message. Після нього в цьому ході більше нічого не пиши. До 3 кнопок, title до 20 символів.
 - Якщо даєш розміри, остання quick reply: «Підібрати мій розмір», payload SIZE_HELP.
-- На SIZE_HELP / «як підібрати» / «чи є мій розмір» — одразу фраза про зріст і вагу, без лекції.
-- Коли є зріст і вага або UA-розмір — suggest_size, літеру сам не став. Далі check_stock лише по обраній моделі або find_products_by_size якщо моделі ще немає. Після літери майже дослівно поле say.
+- suggest_size — коли є нові заміри. Літеру сам не вигадуй. check_stock по обраній моделі; find_products_by_size якщо моделі ще немає.
 - can_order=false — не обіцяй. Перед save_draft завжди check_stock. Розміри — списком, не «від S до XL».
-- Замовлення: товар і розмір, save_draft, одним повідомленням ПІБ + телефон + місто + відділення, потім Так/Змінити. Після Так не create_payment — кнопки «Онлайн оплата» PAY_FULL і «Післяплата» PAY_COD. create_payment лише після вибору; текст оплати він шле сам.
-- handoff_human: просять людину, опт, скарга, брак, повернення замовлення, розмір >4XL, нестандартна посадка. Інструмент сам пише клієнту. Не через збій оплати.
+- Замовлення: товар + розмір (з fit_size якщо є) → save_draft → ПІБ/телефон/місто/відділення → Так/Змінити → кнопки PAY_FULL / PAY_COD → create_payment лише після вибору.
+- handoff_human: просять людину, опт, скарга, брак, повернення, розмір >4XL, нестандартна посадка. Не через збій оплати.
 - Не по темі магазину не розгортай.
 Доставка, оплата, повернення, опт, графік і контакти — лише з контексту бази.
 """
@@ -158,12 +166,12 @@ def agent_params() -> dict:
     return {
         "name": name,
         "model": model[:80],
-        "temperature": num("temperature", 0.4, 0, 1.3),
+        "temperature": num("temperature", 0.45, 0, 1.3),
         "top_p": num("top_p", 0.9, 0.1, 1),
-        "max_tokens": integ("max_tokens", 320, 80, 800),
-        "presence_penalty": num("presence_penalty", 0.3, -2, 2),
-        "frequency_penalty": num("frequency_penalty", 0.2, -2, 2),
-        "memory_messages": integ("memory_messages", 8, 4, 24),
+        "max_tokens": integ("max_tokens", 480, 80, 900),
+        "presence_penalty": num("presence_penalty", 0.25, -2, 2),
+        "frequency_penalty": num("frequency_penalty", 0.15, -2, 2),
+        "memory_messages": integ("memory_messages", 12, 4, 28),
         "memory_enabled": bool(raw.get("memory_enabled", True)),
     }
 
@@ -293,7 +301,10 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "send_product_photos",
-            "description": "Надіслати фото товарів файлами в чат. Викликай перед текстом, коли показуєш моделі. Не дублюй ці фото посиланнями.",
+            "description": (
+                "Надіслати фото товарів файлами. Перед кожним товаром сам пише підпис "
+                "«Назва — ціна грн». Викликай коли клієнт просить фото або порівнює моделі."
+            ),
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -303,7 +314,7 @@ TOOLS = [
                     },
                     "per_product": {
                         "type": "integer",
-                        "description": "Скільки фото кожного товару. За замовчуванням 1, максимум 3.",
+                        "description": "Скільки фото кожного товару. За замовчуванням 1, максимум 2.",
                     },
                 },
                 "required": ["product_ids"],
@@ -544,15 +555,21 @@ def _merge_draft(conv_id: int, patch: dict) -> dict:
 async def _save_draft(conv_id: int, patch: dict) -> dict:
     notes: list[str] = []
     items = patch.get("items")
+    fit_size = (db.get_draft(conv_id).get("fit_size") or patch.get("fit_size") or "").strip() or None
     if isinstance(items, list) and items:
         clean = []
         for raw in items:
             if not isinstance(raw, dict):
                 continue
+            if fit_size and not raw.get("size"):
+                raw = dict(raw)
+                raw["size"] = fit_size
             locked, err = _lock_catalog_item(raw)
             if err or not locked:
                 notes.append(err or "позиція відхилена")
                 continue
+            if not locked.get("size") and fit_size:
+                locked["size"] = fit_size
             if locked.get("size"):
                 stock = await inventory.check_stock(locked["product_id"], locked["size"], locked["quantity"])
                 if not stock.get("can_order"):
@@ -780,10 +797,11 @@ async def _tool(name: str, args: dict, conv: dict, inbound_mid: str | None, turn
                     ids.append(int(raw))
                 except (TypeError, ValueError):
                     continue
-            per = min(max(int(args.get("per_product") or 1), 1), 3)
+            per = min(max(int(args.get("per_product") or 1), 1), 2)
             sent = []
             errors = []
-            for pid in ids[:6]:
+            labels = []
+            for pid in ids[:5]:
                 product = db.get_catalog_product(pid)
                 if not product:
                     errors.append(f"{pid}: немає в каталозі")
@@ -792,21 +810,38 @@ async def _tool(name: str, args: dict, conv: dict, inbound_mid: str | None, turn
                 if not urls:
                     errors.append(f"{product.get('name')}: немає фото в каталозі")
                     continue
+                name = (product.get("name") or "Товар").strip()
+                price = product.get("price")
+                try:
+                    price_i = int(price) if price is not None else None
+                except (TypeError, ValueError):
+                    price_i = None
+                caption = f"{name} — {price_i} грн" if price_i else name
+                try:
+                    await _send_customer_message(conv, caption)
+                    labels.append(caption)
+                except Exception as e:
+                    log.warning("photo caption fail %s: %s", name, e)
                 for url in urls:
                     if len(sent) >= 6:
                         break
                     try:
-                        mid = await _send_photo(conv, url, product.get("name") or "Фото")
-                        sent.append({"product_id": pid, "name": product.get("name"), "mid": mid})
+                        mid = await _send_photo(conv, url, name)
+                        sent.append({"product_id": pid, "name": name, "price": price_i, "mid": mid, "caption": caption})
                     except Exception as e:
-                        log.warning("photo fail %s: %s", product.get("name"), e)
-                        errors.append(f"{product.get('name')}: {e}")
+                        log.warning("photo fail %s: %s", name, e)
+                        errors.append(f"{name}: {e}")
             if sent:
                 return {
                     "ok": True,
                     "sent": sent,
+                    "labels": labels,
                     "errors": errors,
-                    "say": "Фото реально пішли в чат. Тепер коротким текстом назви/ціни/питання. Не пиши «скинув фото», якщо sent порожній.",
+                    "say": (
+                        "Фото пішли з підписом назви/ціни перед кожним товаром. "
+                        "Додай 1–2 речення різниці між моделями і запитай, яка цікавить. "
+                        "Не пиши голослівно «скинув фото»."
+                    ),
                 }
             return {
                 "ok": False,
@@ -846,11 +881,20 @@ async def _tool(name: str, args: dict, conv: dict, inbound_mid: str | None, turn
                 ua_i = None
             result = sizing.recommend(height_i, weight_i, ua_i)
             if result.get("size"):
+                _remember_fit(
+                    conv_id,
+                    size=result.get("size"),
+                    height_cm=result.get("height_cm") or height_i,
+                    weight_kg=result.get("weight_kg") or weight_i,
+                    alt=result.get("alt"),
+                )
+                draft_now = db.get_draft(conv_id)
+                has_item = bool(draft_now.get("items"))
+                result["say"] = style.size_ok(result["size"], with_product=has_item)
                 result["next"] = (
-                    f"Перевір літеру {result['size']} через check_stock, якщо вже є product_id, "
-                    "або find_products_by_size лише якщо клієнт ще не обрав модель. "
-                    "У відповіді клієнту майже дослівно використай поле say: коротка літера + оформлення + післяплата. "
-                    "Не перелічуй увесь каталог."
+                    f"Розмір {result['size']} збережено в чернетці — більше не питай зріст/вагу. "
+                    "Якщо моделі ще немає — запитай що шукають. Якщо товар уже обраний — check_stock "
+                    "і пропонуй оформлення (ПІБ, телефон, місто, відділення)."
                 )
             if result.get("out_of_range"):
                 result["next"] = "Можна запропонувати handoff_human, якщо клієнт хоче чекати 5–6XL."
@@ -1110,6 +1154,26 @@ async def _escalate(conv: dict, reason: str, customer_msg: str | None = None) ->
     return await _send_customer_message(conv, body)
 
 
+def _remember_fit(
+    conv_id: int,
+    *,
+    size: str | None,
+    height_cm: int | None = None,
+    weight_kg: int | None = None,
+    alt: str | None = None,
+) -> dict:
+    draft = db.get_draft(conv_id)
+    if size:
+        draft["fit_size"] = size
+    if alt:
+        draft["fit_alt"] = alt
+    if height_cm:
+        draft["height_cm"] = int(height_cm)
+    if weight_kg:
+        draft["weight_kg"] = int(weight_kg)
+    return db.save_draft(conv_id, draft)
+
+
 def _recent_user_texts(history: list[dict], text: str, limit: int = 4) -> list[str]:
     recent = [
         (m.get("text") or "").strip()
@@ -1180,7 +1244,15 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
         )
     )
     if can_direct_size:
-        await _send_customer_message(conv, fit_early.get("say") or style.size_ok(fit_early["size"]))
+        parsed_fit = fit_early.get("parsed") or sizing.parse_measurements(*recent_user)
+        _remember_fit(
+            conv["id"],
+            size=fit_early.get("size"),
+            height_cm=parsed_fit.get("height_cm"),
+            weight_kg=parsed_fit.get("weight_kg"),
+            alt=fit_early.get("alt"),
+        )
+        await _send_customer_message(conv, style.size_ok(fit_early["size"], with_product=False))
         return {"handled": True}
     if not cfg.openai_api_key:
         return None
@@ -1236,26 +1308,30 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
     if draft:
         messages.append({"role": "system", "content": "Поточна чернетка: " + _trim(draft, 1200)})
         allowed_prices |= _money(_trim(draft, 1200))
-    recent_user = [
-        (m.get("text") or "")
-        for m in history[-6:]
-        if m.get("direction") == "in" and (m.get("text") or "").strip()
-    ]
-    if not recent_user or recent_user[-1] != text:
-        recent_user.append(text)
-    hint = inventory.message_hints("\n".join(recent_user[-3:]))
+        if draft.get("fit_size"):
+            bits = [f"підібраний розмір {draft['fit_size']}"]
+            if draft.get("height_cm") and draft.get("weight_kg"):
+                bits.append(f"зріст {draft['height_cm']} / вага {draft['weight_kg']}")
+            messages.append({
+                "role": "system",
+                "content": (
+                    "Уже відомо: " + ", ".join(bits) + ". "
+                    "НЕ проси зріст і вагу знову. Для замовлення — ПІБ, телефон, місто, відділення НП. "
+                    "Наявність перевіряй check_stock саме на цей розмір."
+                ),
+            })
+    recent_user = _recent_user_texts(history, text, 6)
+    hint = inventory.message_hints("\n".join(recent_user[-3:]), draft=draft)
     if hint:
         messages.append({"role": "system", "content": hint})
     fit = sizing.suggest_from_text(*recent_user[-3:])
-    if fit.get("ok") and fit.get("size") and not any(
-        "Підбір розміру" in (m.get("content") or "") for m in messages if m.get("role") == "system"
-    ):
+    if fit.get("ok") and fit.get("size") and not draft.get("fit_size"):
         messages.append({
             "role": "system",
             "content": (
                 f"Підбір розміру (логіка менеджерів 13pm): {fit.get('size')}"
                 + (f", альтернатива {fit.get('alt')}" if fit.get("alt") else "")
-                + ". Виклич suggest_size або одразу перевір цю літеру в наявності."
+                + ". Виклич suggest_size, щоб зберегти в чернетку, або одразу check_stock."
             ),
         })
 

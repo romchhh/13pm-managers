@@ -227,12 +227,13 @@ def enrich_product_card(product: dict) -> dict:
     }
 
 
-def message_hints(text: str) -> str | None:
+def message_hints(text: str, draft: dict | None = None) -> str | None:
     """Коротка підказка моделі під конкретне повідомлення."""
     from . import sizing
 
     t = (text or "").lower()
     hints: list[str] = []
+    draft = draft or {}
     parsed = sizing.parse_measurements(text)
     # Спочатку заміри — навіть якщо в історії є SIZE_HELP.
     if parsed.get("complete"):
@@ -240,9 +241,19 @@ def message_hints(text: str) -> str | None:
             "У повідомленні є зріст/вага або UA-розмір. Обов’язково виклич suggest_size "
             "і відповідай майже дослівно полем say. Не проси зріст/вагу знову."
         )
+    if draft.get("fit_size") and re.search(r"замов|оформ|бер(у|емо)|куплю|хочу", t):
+        return (
+            f"Розмір уже підібраний: {draft['fit_size']}. НЕ проси зріст і вагу. "
+            "Уточни/підтверди товар, save_draft з цим розміром, далі ПІБ + телефон + місто + відділення НП."
+        )
     if "size_help" in t or "підібрати мій розмір" in t or "допоможіть підібрати" in t or re.search(
         r"як підібрати розмір|підкаж(іть|и).{0,20}розмір|який розмір|допомо(жи|жіть).{0,20}розмір", t
     ):
+        if draft.get("fit_size"):
+            return (
+                f"Розмір уже є в чернетці: {draft['fit_size']}. Не питай заміри знову — "
+                "запитай модель або оформлення."
+            )
         return (
             "Клієнт просить підібрати розмір, але замірів ще немає. Відповідь майже дослівно: "
             "«Напишіть, будь ласка, зріст і вагу — підберу розмір 👌» "

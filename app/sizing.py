@@ -281,7 +281,7 @@ def recommend(height_cm: int | None = None, weight_kg: int | None = None, ua_siz
         "out_of_range": False,
         "height_cm": height_cm,
         "weight_kg": weight_kg,
-        "say": style.size_ok(size),
+        "say": style.size_ok(size, with_product=False),
     }
 
 
