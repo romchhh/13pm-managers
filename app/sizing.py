@@ -1,0 +1,300 @@
+"""Підбір розміру як у менеджерів 13pm: зріст + вага, без вигаданої сітки в см.
+
+Правила зібрані з реальних рекомендацій у Facebook/Instagram:
+165/58→S, 175/65→S, 168/70→S, 173/72→M, 176/80→L, 173/85→L,
+186/100→3XL, 175/107→2XL, 186/110→4XL, 188/115→4XL;
+>120 кг або UA 62+ — поза наявним рядом (макс 4XL / ~60).
+"""
+from __future__ import annotations
+
+import re
+from typing import Any
+
+_SIZES = ("S", "M", "L", "XL", "2XL", "3XL", "4XL")
+_SIZE_INDEX = {s: i for i, s in enumerate(_SIZES)}
+
+_UA = {
+    44: "S",
+    46: "S",
+    48: "M",
+    50: "L",
+    52: "XL",
+    54: "2XL",
+    56: "3XL",
+    58: "4XL",
+    60: "4XL",
+}
+
+# UA-розмір лише з явним маркером, щоб «165/58» або «вага 65» не ставали розміром 58/65.
+_UA_SIZE = re.compile(
+    r"(?:розмір|р\.?\s*р\.?|роз)\s*[:=]?\s*(4[4-9]|5[0-9]|6[0-6])"
+    r"|(?<!\d)(4[4-9]|5[0-9]|6[0-6])\s*(?:розмір|р\.?\s*р\.?|роз)\b",
+    re.I,
+)
+
+
+def _to_cm(raw: str | float | int | None) -> int | None:
+    if raw is None:
+        return None
+    try:
+        value = float(str(raw).replace(",", ".").strip())
+    except (TypeError, ValueError):
+        return None
+    if value < 3:
+        value *= 100
+    height = int(round(value))
+    if 140 <= height <= 220:
+        return height
+    return None
+
+
+def _to_kg(raw: str | float | int | None) -> int | None:
+    if raw is None:
+        return None
+    try:
+        weight = int(round(float(str(raw).replace(",", ".").strip())))
+    except (TypeError, ValueError):
+        return None
+    if 40 <= weight <= 220:
+        return weight
+    return None
+
+
+def _clean(text: str) -> str:
+    # «1, 68» / «1,76» → метри без зайвих пробілів
+    text = re.sub(r"\b(1)\s*,\s*(\d{1,2})\b", r"\1.\2", text or "", flags=re.I)
+    text = text.replace(",", ".")
+    return text.lower()
+
+
+def parse_measurements(*texts: str) -> dict[str, Any]:
+    """Збирає зріст/вагу/UA-розмір з одного або кількох повідомлень клієнта."""
+    blob = "\n".join(t for t in texts if t).strip()
+    height = weight = ua = None
+    if not blob:
+        return {"height_cm": None, "weight_kg": None, "ua_size": None, "complete": False}
+
+    folded = _clean(blob)
+
+    # Важливо: \d{2,3} перед \d.\d, інакше з «186» зчитується лише «1».
+    _h = r"(?:\d{2,3}|1\.\d{1,2})"
+    patterns = [
+        # зріст … вага …
+        (rf"(?:зріст|р[іо]ст|розт|висота)\s*[:=]?\s*({_h})\s*(?:м|см)?.{{0,40}}?(?:ваг\w*)\s*[:=]?\s*(\d{{2,3}})\s*(?:кг)?", False),
+        # вага … зріст/розт …
+        (rf"(?:ваг\w*)\s*[:=]?\s*(\d{{2,3}})\s*(?:кг)?.{{0,40}}?(?:зріст|р[іо]ст|розт|висота)\s*[:=]?\s*({_h})\s*(?:м|см)?", True),
+        # 186 ріст вага 110
+        (r"(?<!\d)(1[5-9]\d|2[0-1]\d)\s*(?:зріст|р[іо]ст|розт)\s*(?:ваг\w*)\s*[:=]?\s*(\d{2,3})", False),
+        # 173 зріст … 72 вага (число може стояти перед або після слова)
+        (r"(?<!\d)(1[5-9]\d|2[0-1]\d)\s*(?:зріст|р[іо]ст|розт).{0,40}?(?<!\d)(\d{2,3})\s*(?:ваг\w*|кг)", False),
+        (r"(?<!\d)(1[5-9]\d|2[0-1]\d)\s*(?:зріст|р[іо]ст|розт).{0,40}?(?:ваг\w*)\s*[:=]?\s*(\d{2,3})", False),
+        (r"(?<!\d)(\d{2,3})\s*(?:ваг\w*|кг).{0,40}?(?<!\d)(1[5-9]\d|2[0-1]\d)\s*(?:зріст|р[іо]ст|розт)", True),
+        (r"(?:ваг\w*)\s*[:=]?\s*(\d{2,3}).{0,40}?(?<!\d)(1[5-9]\d|2[0-1]\d)\s*(?:зріст|р[іо]ст|розт)", True),
+        # 1.75м … 107кг
+        (r"(1\.\d{1,2})\s*м\.?\s*(\d{2,3})\s*кг", False),
+        # зріст 1.76 … 80 кг (без слова вага)
+        (rf"(?:зріст|р[іо]ст|розт|висота)\s*[:=]?\s*({_h})\s*(?:м|см)?.{{0,24}}(\d{{2,3}})\s*кг", False),
+        (r"(\d{2,3})\s*см.{0,20}(\d{2,3})\s*кг", False),
+        (r"(?<!\d)(1[5-9]\d|2[0-1]\d)\s*[-–/]\s*(\d{2,3})(?!\d)", False),
+        (r"(?<!\d)(1[5-9]\d|2[0-1]\d)\s*/\s*(\d{2,3})(?!\d)", False),
+    ]
+    for pattern, swap in patterns:
+        match = re.search(pattern, folded, re.I | re.S)
+        if not match:
+            continue
+        a, b = match.group(1), match.group(2)
+        if swap:
+            weight = _to_kg(a)
+            height = _to_cm(b)
+        else:
+            height = _to_cm(a)
+            weight = _to_kg(b)
+        if height and weight:
+            break
+        height = weight = None
+
+    if height is None:
+        for pat in (
+            rf"(?:зріст|р[іо]ст|розт|висота)\s*[:=]?\s*({_h})",
+            r"(?<!\d)(1[5-9]\d|2[0-1]\d)\s*(?:зріст|р[іо]ст|розт|см)\b",
+        ):
+            m = re.search(pat, folded, re.I)
+            if m:
+                height = _to_cm(m.group(1))
+                if height:
+                    break
+    if weight is None:
+        for pat in (
+            r"(?:ваг\w*)\s*[:=]?\s*(\d{2,3})",
+            r"(?<!\d)(\d{2,3})\s*(?:кг|ваг\w*)",
+        ):
+            m = re.search(pat, folded, re.I)
+            if m:
+                weight = _to_kg(m.group(1))
+                if weight:
+                    break
+
+    m = _UA_SIZE.search(blob)
+    if m:
+        raw = m.group(1) or m.group(2)
+        try:
+            ua = int(raw)
+        except (TypeError, ValueError):
+            ua = None
+
+    return {
+        "height_cm": height,
+        "weight_kg": weight,
+        "ua_size": ua,
+        "complete": bool(height and weight) or bool(ua),
+    }
+
+
+def _bump(size: str, steps: int = 1) -> str | None:
+    idx = _SIZE_INDEX.get(size)
+    if idx is None:
+        return None
+    nxt = idx + steps
+    if nxt >= len(_SIZES):
+        return None
+    return _SIZES[nxt]
+
+
+def _base_from_weight(weight: int) -> str | None:
+    if weight <= 70:
+        return "S"
+    if weight <= 78:
+        return "M"
+    if weight <= 87:
+        return "L"
+    if weight <= 96:
+        return "XL"
+    if weight <= 107:
+        return "2XL"
+    if weight <= 113:
+        return "3XL"
+    if weight <= 120:
+        return "4XL"
+    return None
+
+
+def recommend(height_cm: int | None = None, weight_kg: int | None = None, ua_size: int | None = None) -> dict[str, Any]:
+    """Орієнтовний розмір 13pm за практикою менеджерів."""
+    if ua_size and not (height_cm and weight_kg):
+        if ua_size >= 62:
+            return {
+                "ok": True,
+                "size": None,
+                "alt": None,
+                "confidence": "high",
+                "reason": f"UA {ua_size} більше за наш максимальний ряд (до 60 / 4XL)",
+                "out_of_range": True,
+                "say": (
+                    "Зараз найбільший розмір у нас — 4XL (близько 60). "
+                    "Для вашого розміру він, швидше за все, буде малий. Можу передати менеджеру."
+                ),
+                "needs_manager": True,
+            }
+        size = _UA.get(ua_size)
+        if not size:
+            return {"ok": False, "error": "Невідомий український розмір"}
+        return {
+            "ok": True,
+            "size": size,
+            "alt": None,
+            "confidence": "medium",
+            "reason": f"UA {ua_size} → {size}",
+            "out_of_range": False,
+            "say": f"За вашим розміром {ua_size} орієнтуємось на {size}.",
+        }
+
+    if not height_cm or not weight_kg:
+        missing = []
+        if not height_cm:
+            missing.append("зріст")
+        if not weight_kg:
+            missing.append("вагу")
+        return {
+            "ok": False,
+            "need": missing,
+            "error": "Потрібні зріст і вага",
+            "say": "Напишіть, будь ласка, зріст і вагу — підберу розмір 👌",
+        }
+
+    if weight_kg > 120:
+        return {
+            "ok": True,
+            "size": None,
+            "alt": None,
+            "confidence": "high",
+            "reason": f"{height_cm} см / {weight_kg} кг — потрібен 5–6XL, у наявності макс 4XL",
+            "out_of_range": True,
+            "say": (
+                "Зараз в наявності максимум 4XL. Для ваших параметрів він може бути малий. "
+                "Можу передати менеджеру, щоб сповістив, коли зʼявляться більші розміри."
+            ),
+            "needs_manager": True,
+        }
+
+    size = _base_from_weight(weight_kg)
+    reason = f"вага {weight_kg} кг → {size}"
+    # Високі клієнти на великих розмірах — менеджер часто піднімає на один крок.
+    if height_cm >= 185 and size in ("XL", "2XL", "3XL") and weight_kg >= 98:
+        bumped = _bump(size)
+        if bumped:
+            reason += f"; зріст {height_cm} см → {bumped}"
+            size = bumped
+
+    if size is None:
+        return {
+            "ok": True,
+            "size": None,
+            "alt": None,
+            "confidence": "high",
+            "reason": reason,
+            "out_of_range": True,
+            "say": (
+                "За вашими параметрами зараз немає підходящого розміру в наявності. "
+                "Максимум у нас 4XL. Можу передати менеджеру."
+            ),
+        }
+
+    alt = None
+    if weight_kg in (70, 78, 87, 96, 107, 113) and size != "4XL":
+        alt = _bump(size)
+
+    from . import style
+
+    return {
+        "ok": True,
+        "size": size,
+        "alt": alt,
+        "confidence": "high",
+        "reason": reason,
+        "out_of_range": False,
+        "height_cm": height_cm,
+        "weight_kg": weight_kg,
+        "say": style.size_ok(size),
+    }
+
+
+def suggest_from_text(*texts: str) -> dict[str, Any]:
+    parsed = parse_measurements(*texts)
+    if not parsed["complete"]:
+        return {
+            "ok": False,
+            "parsed": parsed,
+            "say": "Напишіть, будь ласка, зріст і вагу — підберу розмір 👌",
+        }
+    result = recommend(parsed["height_cm"], parsed["weight_kg"], parsed["ua_size"])
+    result["parsed"] = parsed
+    return result
+
+
+def normalize_letter(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    value = str(raw).strip().upper().replace("Х", "X").replace("х", "X")
+    value = value.replace("XXL", "2XL").replace("XXXL", "3XL").replace("XXXXL", "4XL")
+    value = value.replace("Л", "L").replace("М", "M").replace("С", "S")
+    return value if value in _SIZES or value in ("XS", "5XL", "6XL") else None

@@ -198,8 +198,12 @@ async def sync_catalog() -> dict:
         feed = await shop.fetch_catalog_feed()
     except Exception as e:
         log.exception("catalog feed")
+        db.set_catalog_sync(ok=False, error=str(e))
         return {"ok": False, "error": str(e)}
     products = _products_from_feed(feed)
+    if not products:
+        db.set_catalog_sync(products=0, chunks=0, ok=False, error="Порожній фід")
+        return {"ok": False, "error": "Порожній фід", "products": 0}
     db.replace_catalog(products)
     product_chunks = []
     for p in products:
@@ -260,6 +264,8 @@ async def sync_catalog() -> dict:
         for article in knowledge.articles()
     ]
     await _store_chunks("knowledge", kb_chunks)
+    chunk_total = len(product_chunks) + len(info_chunks) + len(kb_chunks)
+    db.set_catalog_sync(products=len(products), chunks=chunk_total, ok=True, error=None)
     log.info(
         "Каталог: %s товарів, %s product chunks, %s site chunks, knowledge %s",
         len(products), len(product_chunks), len(info_chunks), kb.get("updated"),
@@ -267,8 +273,9 @@ async def sync_catalog() -> dict:
     return {
         "ok": True,
         "products": len(products),
-        "chunks": len(product_chunks) + len(info_chunks) + len(kb_chunks),
+        "chunks": chunk_total,
         "knowledge": kb,
+        "synced_at": db.catalog_sync_status().get("synced_at"),
     }
 
 
@@ -277,7 +284,7 @@ async def search(query: str, limit: int = 6) -> list[dict]:
     q = (query or "").strip()
     if not q:
         return []
-    chunks = [c for c in db.list_chunks() if c.get("embedding")]
+    chunks = db.list_chunks(embedded_only=True)
     hits: list[dict] = []
     if chunks and cfg.openai_api_key:
         vecs = await _embed([q])

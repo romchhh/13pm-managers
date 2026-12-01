@@ -267,6 +267,21 @@ def _payment_url(data: Any) -> str | None:
     return None
 
 
+def _invoice_id(data: Any) -> str | None:
+    if not isinstance(data, dict):
+        return None
+    for key in ("invoiceId", "invoice_id", "monoInvoiceId", "mono_invoice_id"):
+        val = data.get(key)
+        if val:
+            return str(val)
+    for nest in ("payment", "invoice", "mono", "order"):
+        found = _invoice_id(data.get(nest))
+        if found:
+            return found
+    from .mono import invoice_id_from_url
+    return invoice_id_from_url(_payment_url(data))
+
+
 def _crm_id(data: Any) -> str | None:
     if not isinstance(data, dict):
         return None
@@ -290,11 +305,13 @@ async def create_site_order(payload: dict) -> dict:
             if isinstance(data, dict):
                 err = data.get("error") or data.get("message") or data.get("details")
             return {"ok": False, "status": r.status_code, "error": err or r.text[:400], "raw": data}
+        raw = data if isinstance(data, dict) else {"raw": data}
         return {
             "ok": True,
-            "raw": data if isinstance(data, dict) else {"raw": data},
-            "payment_url": _payment_url(data if isinstance(data, dict) else {}),
-            "crm_id": _crm_id(data if isinstance(data, dict) else {}),
+            "raw": raw,
+            "payment_url": _payment_url(raw),
+            "invoice_id": _invoice_id(raw),
+            "crm_id": _crm_id(raw),
             "order_id": (data.get("orderId") or data.get("id")) if isinstance(data, dict) else None,
         }
 
@@ -344,7 +361,14 @@ def _site_order_body(payload: dict) -> dict:
     }
 
 
-async def create_mono_invoice(*, amount_uah: int, reference: str, destination: str, items: list[dict]) -> dict:
+async def create_mono_invoice(
+    *,
+    amount_uah: int,
+    reference: str,
+    destination: str,
+    items: list[dict],
+    web_hook_url: str | None = None,
+) -> dict:
     if not cfg.mono_token:
         return {"ok": False, "error": "MONO_TOKEN не задано"}
     basket = []
@@ -359,6 +383,9 @@ async def create_mono_invoice(*, amount_uah: int, reference: str, destination: s
             "unit": "шт.",
             "code": str(it.get("product_id") or ""),
         })
+    from .mono import invoice_id_from_url, public_webhook_url
+
+    hook = (web_hook_url or public_webhook_url() or "").strip()
     body = {
         "amount": max(amount_uah, 1) * 100,
         "ccy": 980,
@@ -369,6 +396,8 @@ async def create_mono_invoice(*, amount_uah: int, reference: str, destination: s
         },
         "redirectUrl": cfg.site_url + "/",
     }
+    if hook:
+        body["webHookUrl"] = hook
     async with _client() as c:
         r = await c.post(
             "https://api.monobank.ua/api/merchant/invoice/create",
@@ -379,4 +408,5 @@ async def create_mono_invoice(*, amount_uah: int, reference: str, destination: s
         if r.status_code >= 400 or not data.get("pageUrl"):
             err = data.get("errText") or data.get("errorDescription") or r.text[:300]
             return {"ok": False, "error": err}
-        return {"ok": True, "payment_url": data["pageUrl"], "invoice_id": data.get("invoiceId")}
+        inv = data.get("invoiceId") or invoice_id_from_url(data.get("pageUrl"))
+        return {"ok": True, "payment_url": data["pageUrl"], "invoice_id": inv, "web_hook_url": hook or None}

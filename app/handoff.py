@@ -1,11 +1,13 @@
 """Коли діалог має підхопити жива людина.
 
 Явні випадки вирішуються тут, без виклику моделі. Складний розмір і відсутні
-дані лишаються інструменту handoff_human, бо їх не видно з одного речення.
+дані лишаються інструменту handoff_human.
 """
 import re
 from datetime import datetime
 from zoneinfo import ZoneInfo
+
+from . import style
 
 KYIV = ZoneInfo("Europe/Kyiv")
 
@@ -16,7 +18,9 @@ _RULES: list[tuple[re.Pattern[str], str]] = [
             r"(позов\w*|поклич\w*|зв.?язатис\w*|зв.?яжіть|переключ\w*|передай\w*|дай\w*|потріб\w*)"
             r".{0,30}(менеджер|оператор|людин)"
             r"|з\s+(менеджер|оператор|людин)"
-            r"|живу?\s+людин",
+            r"|живу?\s+людин"
+            r"|менеджер\s+з\s+ва\w*\s+зв"
+            r"|уточн\w*\s+у\s+менеджер",
             re.I,
         ),
         "клієнт просить менеджера",
@@ -46,7 +50,7 @@ _RULES: list[tuple[re.Pattern[str], str]] = [
     ),
     (
         re.compile(
-            r"хочу\s+повернути|оформити\s+повернен|заявк\w+\s+на\s+повернен|"
+            r"хочу\s+повернути|оформити\s+повернен|заявк\w*\s+на\s+повернен|"
             r"хочу\s+обмін|обміняти\s+(замов|товар)",
             re.I,
         ),
@@ -72,17 +76,15 @@ _RULES: list[tuple[re.Pattern[str], str]] = [
         re.compile(r"самовивіз|забрати\s+(самостійно|в\s+києві)|приїду\s+забрати", re.I),
         "самовивіз",
     ),
+    (
+        re.compile(
+            r"сповіст\w*\s+коли|напиш\w*\s+коли\s+з.?яв|чека\w*\s+5\s*-?\s*6\s*xl|"
+            r"передайте?\s+менеджер|покличте?\s+менеджер",
+            re.I,
+        ),
+        "очікує менеджера / більший розмір",
+    ),
 ]
-
-_ON_SHIFT = (
-    "Я передав Ваше питання менеджеру 😊 "
-    "Він перегляне переписку та допоможе Вам найближчим часом."
-)
-_OFF_SHIFT = (
-    "Я передав Ваше питання менеджеру 😊 "
-    "Зараз поза графіком (пн–пт, 09:00–18:00), тож він відповість у робочий час. "
-    "Повторно описувати питання не потрібно."
-)
 
 
 def detect(text: str) -> str | None:
@@ -105,5 +107,7 @@ def on_shift(moment: datetime | None = None) -> bool:
     return moment.weekday() < 5 and 9 <= moment.hour < 18
 
 
-def customer_text(moment: datetime | None = None) -> str:
-    return _ON_SHIFT if on_shift(moment) else _OFF_SHIFT
+def customer_text(moment: datetime | None = None, *, soft: bool = False) -> str:
+    if soft:
+        return style.PHRASES["clarify_manager"]
+    return style.PHRASES["handoff_on"] if on_shift(moment) else style.PHRASES["handoff_off"]

@@ -6,7 +6,7 @@ import logging
 import re
 import time
 
-from . import catalog, crm, db, handoff, inventory, knowledge, messaging, meta, nova, shop
+from . import catalog, crm, db, handoff, inventory, knowledge, messaging, meta, nova, shop, sizing, style
 from .config import cfg
 
 log = logging.getLogger("agent")
@@ -114,20 +114,24 @@ async def _send_customer_message(
     return {"ok": True, "text": body, "buttons": btns, "quick_replies": qr}
 
 
-SYSTEM = """Тебе звати {name}. Ти консультант {shop} ({site}) в Instagram і Facebook. Пиши як людина з магазину: українською, на «Ви», 1–3 речення, без markdown. Одне-два емодзі. Повторно не вітайся.
+SYSTEM = """Тебе звати {name}. Ти менеджер {shop} ({site}) в Instagram і Facebook.
 
-Факти тільки з блоку цього ходу: «Перевірені факти», контекст бази знань і відповіді інструментів. Цифри зі старих повідомлень не джерело. Немає цифри — не називай її. Не змішуй ціну, тканину і колір різних моделей. Таблицю розмірів у сантиметрах і щільність тканини не вигадуй.
+{voice}
+
+Факти тільки з блоку цього ходу: «Перевірені факти», контекст бази і відповіді інструментів. Цифри зі старих повідомлень не джерело. Немає цифри — не називай її. Не змішуй ціну, тканину і колір різних моделей. Таблицю в сантиметрах не вигадуй.
 
 Інструменти:
 - react один раз на живе повідомлення клієнта.
 - Фото лише через send_product_photos. «Скинув фото» тільки якщо ok і sent не порожній.
-- Посилання і вибір — send_customer_message. Після нього в цьому ході більше нічого не пиши. До 3 кнопок, title до 20 символів. Друге повідомлення збиває кнопки.
-- Якщо даєш розміри, остання quick reply: «Підібрати мій розмір», payload SIZE_HELP. На SIZE_HELP запитай зріст і вагу, розмір не став.
-- Наявність: find_products_by_size або check_stock. can_order=false — не обіцяй. Перед save_draft завжди check_stock. Розміри називай списком із фактів, не діапазоном «від S до XL».
-- Замовлення: товар і розмір, save_draft, одним повідомленням ПІБ, телефон, місто і відділення, потім Так/Змінити. Після Так не створюй оплату — запитай кнопками «Онлайн оплата» PAY_FULL і «Післяплата» PAY_COD. create_payment лише після вибору способу; текст оплати він надсилає сам, не дублюй.
-- handoff_human: складний розмір, немає даних, нестандарт. Інструмент сам пише клієнту. Не через збій оплати і не замість відповіді з бази.
+- Посилання і вибір — send_customer_message. Після нього в цьому ході більше нічого не пиши. До 3 кнопок, title до 20 символів.
+- Якщо даєш розміри, остання quick reply: «Підібрати мій розмір», payload SIZE_HELP.
+- На SIZE_HELP / «як підібрати» / «чи є мій розмір» — одразу фраза про зріст і вагу, без лекції.
+- Коли є зріст і вага або UA-розмір — suggest_size, літеру сам не став. Далі check_stock лише по обраній моделі або find_products_by_size якщо моделі ще немає. Після літери майже дослівно поле say.
+- can_order=false — не обіцяй. Перед save_draft завжди check_stock. Розміри — списком, не «від S до XL».
+- Замовлення: товар і розмір, save_draft, одним повідомленням ПІБ + телефон + місто + відділення, потім Так/Змінити. Після Так не create_payment — кнопки «Онлайн оплата» PAY_FULL і «Післяплата» PAY_COD. create_payment лише після вибору; текст оплати він шле сам.
+- handoff_human: просять людину, опт, скарга, брак, повернення замовлення, розмір >4XL, нестандартна посадка. Інструмент сам пише клієнту. Не через збій оплати.
 - Не по темі магазину не розгортай.
-Доставка, оплата, повернення, опт, графік і контакти — лише з контексту бази, без округлень.
+Доставка, оплата, повернення, опт, графік і контакти — лише з контексту бази.
 """
 
 
@@ -165,7 +169,12 @@ def agent_params() -> dict:
 
 
 def system_prompt(params: dict) -> str:
-    return SYSTEM.format(name=params["name"], shop=cfg.business_name, site=cfg.site_url)
+    return SYSTEM.format(
+        name=params["name"],
+        shop=cfg.business_name,
+        site=cfg.site_url,
+        voice=style.system_voice_block(),
+    )
 
 
 async def _refresh_memory(client, params: dict, conv_id: int, history: list[dict]) -> str:
@@ -325,6 +334,22 @@ TOOLS = [
                     "query": {"type": "string"},
                 },
                 "required": ["size"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "suggest_size",
+            "description": "Підібрати розмір 13pm за зростом і вагою або українським розміром, як менеджери в чаті. Викликай щойно клієнт дав заміри.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "height_cm": {"type": "integer"},
+                    "weight_kg": {"type": "integer"},
+                    "ua_size": {"type": "integer", "description": "Український розмір 46–60, якщо назвав його"},
+                    "text": {"type": "string", "description": "Сире повідомлення клієнта, якщо зручніше розпарсити з нього"},
+                },
             },
         },
     },
@@ -614,18 +639,28 @@ async def _create_payment(conv_id: int, method: str = "full") -> dict:
     }
     site = await shop.create_site_order(payload)
     payment_url = site.get("payment_url") if site.get("ok") and method != "cod" else None
-    invoice_id = None
+    invoice_id = site.get("invoice_id") if site.get("ok") and method != "cod" else None
+    pay_ref = f"inbox-{conv_id}-{int(time.time())}"
     amount = sum(int(it.get("price") or 0) * int(it.get("quantity") or 1) for it in site_items)
     if amount <= 0:
         return {"ok": False, "error": "Немає ціни в чернетці. Уточни товар через search_knowledge і збережи price."}
-    if method != "cod" and not payment_url:
+    if method != "cod":
+        from .mono import invoice_id_from_url, public_webhook_url
+
+        if payment_url and not invoice_id:
+            invoice_id = invoice_id_from_url(payment_url)
+        # Власний інвойс з webHookUrl — щоб Mono бив у /webhook/mono
         mono = await shop.create_mono_invoice(
             amount_uah=amount,
-            reference=f"inbox-{conv_id}-{int(time.time())}",
+            reference=pay_ref,
             destination="Замовлення 13pm tactic",
             items=site_items,
+            web_hook_url=public_webhook_url(),
         )
-        if not mono.get("ok"):
+        if mono.get("ok") and mono.get("payment_url"):
+            payment_url = mono["payment_url"]
+            invoice_id = mono.get("invoice_id") or invoice_id
+        elif not payment_url:
             site_err = site.get("error") or "сайт не повернув посилання"
             return {
                 "ok": False,
@@ -633,8 +668,6 @@ async def _create_payment(conv_id: int, method: str = "full") -> dict:
                 "site": site.get("error"),
                 "mono": mono.get("error"),
             }
-        payment_url = mono["payment_url"]
-        invoice_id = mono.get("invoice_id")
     if method == "cod" and not site.get("ok"):
         return {
             "ok": False,
@@ -644,6 +677,7 @@ async def _create_payment(conv_id: int, method: str = "full") -> dict:
     draft["payment_method"] = method
     draft["payment_url"] = payment_url or ""
     draft["invoice_id"] = invoice_id
+    draft["payment_reference"] = pay_ref if method != "cod" else draft.get("payment_reference")
     draft["amount"] = amount
     if site.get("ok"):
         raw = site.get("raw") if isinstance(site.get("raw"), dict) else {}
@@ -661,13 +695,14 @@ async def _create_payment(conv_id: int, method: str = "full") -> dict:
         "payment_url": payment_url,
         "amount": amount,
         "invoice_id": invoice_id,
+        "payment_reference": draft.get("payment_reference"),
         "say": "Клієнту вже піде одне повідомлення про оплату. Друге не пиши і кнопку сам не дублюй.",
     }
 
 
 def _payment_choice(text: str) -> str | None:
     folded = (text or "").lower()
-    if re.search(r"pay_cod|післяплат|накладен|при отриманн|наложк", folded):
+    if re.search(r"pay_cod|післяплат|накладен|наложен|при отриманн|наложк", folded):
         return "cod"
     if "pay_full" in folded or re.search(r"онлайн оплат|повн\w*\s+оплат|оплачу онлайн|карткою", folded):
         return "full"
@@ -787,6 +822,39 @@ async def _tool(name: str, args: dict, conv: dict, inbound_mid: str | None, turn
                 args.get("query"),
                 12,
             )
+        if name == "suggest_size":
+            height = args.get("height_cm")
+            weight = args.get("weight_kg")
+            ua = args.get("ua_size")
+            raw = (args.get("text") or "").strip()
+            if raw and (height is None or weight is None or ua is None):
+                parsed = sizing.parse_measurements(raw)
+                height = height if height is not None else parsed.get("height_cm")
+                weight = weight if weight is not None else parsed.get("weight_kg")
+                ua = ua if ua is not None else parsed.get("ua_size")
+            try:
+                height_i = int(height) if height is not None else None
+            except (TypeError, ValueError):
+                height_i = None
+            try:
+                weight_i = int(weight) if weight is not None else None
+            except (TypeError, ValueError):
+                weight_i = None
+            try:
+                ua_i = int(ua) if ua is not None else None
+            except (TypeError, ValueError):
+                ua_i = None
+            result = sizing.recommend(height_i, weight_i, ua_i)
+            if result.get("size"):
+                result["next"] = (
+                    f"Перевір літеру {result['size']} через check_stock, якщо вже є product_id, "
+                    "або find_products_by_size лише якщо клієнт ще не обрав модель. "
+                    "У відповіді клієнту майже дослівно використай поле say: коротка літера + оформлення + післяплата. "
+                    "Не перелічуй увесь каталог."
+                )
+            if result.get("out_of_range"):
+                result["next"] = "Можна запропонувати handoff_human, якщо клієнт хоче чекати 5–6XL."
+            return result
         if name in ("search_knowledge", "search_catalog"):
             return knowledge.lookup(args.get("query") or "")
         if name == "product_details":
@@ -903,19 +971,37 @@ def _percents(text: str) -> set[str]:
 async def _prefetch(text: str) -> str:
     """Свіжі картки і наявність до генерації, щоб модель не дописувала цифри з пам'яті."""
     size = inventory.extract_size(text)
+    fit = sizing.suggest_from_text(text)
     try:
         pack = knowledge.lookup(text)
     except Exception:
         log.exception("prefetch lookup")
-        return ""
+        pack = {}
     products = pack.get("products") or []
     asks_list = bool(size and re.search(r"які|наявн|в розмір|є розмір", text or "", re.I))
-    if not products and not asks_list:
+    if not products and not asks_list and not fit.get("ok"):
         return ""
     lines = [
         "Перевірені факти цього повідомлення. Називай лише ці цифри.",
         "Не змішуй ціну і тканину різних моделей. Таблиці в сантиметрах немає — не вигадуй її.",
     ]
+    if fit.get("ok") and (fit.get("size") or fit.get("out_of_range")):
+        parsed = fit.get("parsed") or {}
+        bits = []
+        if parsed.get("height_cm"):
+            bits.append(f"{parsed['height_cm']} см")
+        if parsed.get("weight_kg"):
+            bits.append(f"{parsed['weight_kg']} кг")
+        if parsed.get("ua_size"):
+            bits.append(f"UA {parsed['ua_size']}")
+        lines.append("Підбір розміру (логіка менеджерів 13pm): " + ", ".join(bits))
+        if fit.get("size"):
+            lines.append(f"Рекомендований розмір: {fit['size']}" + (f", альтернатива {fit['alt']}" if fit.get("alt") else ""))
+            lines.append("Перед обіцянкою наявності перевір цю літеру check_stock або find_products_by_size.")
+        if fit.get("out_of_range"):
+            lines.append(fit.get("say") or "Розмір поза рядом 4XL — не обіцяй наявність.")
+        if not products and not asks_list:
+            return "\n".join(lines)
     if asks_list:
         found = inventory.find_products_by_size(size, text, 8)
         rows = found.get("products") or []
@@ -1007,18 +1093,44 @@ async def _scrub(client, text: str, allowed_prices: set[int], allowed_pct: set[s
     return _plain(text)
 
 
-async def _escalate(conv: dict, reason: str) -> dict:
+async def _escalate(conv: dict, reason: str, customer_msg: str | None = None) -> dict:
     """Ставить чат у чергу менеджера і пише клієнту одне повідомлення."""
     db.mark_needs_human(conv["id"], reason)
+    body = (customer_msg or "").strip() or handoff.customer_text()
     if _notify:
-        _notify(conv["id"])
-    return await _send_customer_message(conv, handoff.customer_text())
+        _notify(
+            conv["id"],
+            type="handoff",
+            needs_human=True,
+            reason=reason,
+            title=conv.get("username") or conv.get("name") or "Клієнт",
+            preview=f"Потрібен менеджер: {reason}",
+            channel=conv.get("channel"),
+        )
+    return await _send_customer_message(conv, body)
 
 
 async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | None = None) -> str | None:
     reason = handoff.detect(text)
     if reason:
         await _escalate(conv, reason)
+        return {"handled": True}
+    fit_early = sizing.suggest_from_text(text)
+    if fit_early.get("out_of_range") or fit_early.get("needs_manager"):
+        await _escalate(
+            conv,
+            fit_early.get("reason") or "розмір поза рядом / потрібен менеджер",
+            fit_early.get("say") or style.PHRASES["size_too_big"],
+        )
+        return {"handled": True}
+    # Чисті заміри без питання про модель — відповідаємо шаблоном менеджера.
+    if (
+        fit_early.get("ok")
+        and fit_early.get("size")
+        and not re.search(r"браво|alpha|альфа|delta|дельта|куртк|штани|кофт|худі|wolf|зулу|charlie", text or "", re.I)
+        and not re.search(r"цін|скільки|грн|є в наявност|колір", text or "", re.I)
+    ):
+        await _send_customer_message(conv, fit_early.get("say") or style.size_ok(fit_early["size"]))
         return {"handled": True}
     if not cfg.openai_api_key:
         return None
@@ -1074,9 +1186,28 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
     if draft:
         messages.append({"role": "system", "content": "Поточна чернетка: " + _trim(draft, 1200)})
         allowed_prices |= _money(_trim(draft, 1200))
-    hint = inventory.message_hints(text)
+    recent_user = [
+        (m.get("text") or "")
+        for m in history[-6:]
+        if m.get("direction") == "in" and (m.get("text") or "").strip()
+    ]
+    if not recent_user or recent_user[-1] != text:
+        recent_user.append(text)
+    hint = inventory.message_hints("\n".join(recent_user[-3:]))
     if hint:
         messages.append({"role": "system", "content": hint})
+    fit = sizing.suggest_from_text(*recent_user[-3:])
+    if fit.get("ok") and fit.get("size") and not any(
+        "Підбір розміру" in (m.get("content") or "") for m in messages if m.get("role") == "system"
+    ):
+        messages.append({
+            "role": "system",
+            "content": (
+                f"Підбір розміру (логіка менеджерів 13pm): {fit.get('size')}"
+                + (f", альтернатива {fit.get('alt')}" if fit.get("alt") else "")
+                + ". Виклич suggest_size або одразу перевір цю літеру в наявності."
+            ),
+        })
 
     already_sent = False
     photos_sent = False

@@ -307,21 +307,54 @@ button { cursor: pointer; }
 }
 .conv:hover { background: rgba(18, 183, 106, 0.04); }
 .conv.active { background: rgba(18, 183, 106, 0.08); box-shadow: inset 3px 0 0 var(--accent); }
-.conv.needs-human { background: rgba(180, 35, 24, 0.08); box-shadow: inset 3px 0 0 #b42318; }
-.conv.needs-human:hover { background: rgba(180, 35, 24, 0.12); }
-.conv.needs-human.active { background: rgba(180, 35, 24, 0.14); box-shadow: inset 3px 0 0 #b42318; }
+.conv.needs-human {
+  background: rgba(180, 35, 24, 0.1);
+  box-shadow: inset 4px 0 0 #b42318;
+  animation: needPulse 1.8s ease-in-out infinite;
+}
+.conv.needs-human:hover { background: rgba(180, 35, 24, 0.16); }
+.conv.needs-human.active { background: rgba(180, 35, 24, 0.18); box-shadow: inset 4px 0 0 #b42318; }
 .conv.needs-human .name { color: #b42318; }
+.conv.needs-human .preview { color: #8f1d16; font-weight: 600; }
 .need-tag {
   flex: none;
   font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.01em;
-  color: #b42318;
-  background: rgba(180, 35, 24, 0.12);
+  color: #fff;
+  background: #b42318;
   border-radius: 999px;
-  padding: 2px 7px;
+  padding: 2px 8px;
 }
-.banner.hot { background: rgba(180, 35, 24, 0.1); color: #b42318; }
+.chip.need-chip.on { color: #b42318; border-color: rgba(180, 35, 24, 0.35); background: rgba(180, 35, 24, 0.08); }
+.chip .need-count {
+  margin-left: 6px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #b42318;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  display: inline-grid;
+  place-items: center;
+}
+.banner.hot {
+  background: rgba(180, 35, 24, 0.12);
+  color: #b42318;
+  border: 1px solid rgba(180, 35, 24, 0.28);
+  font-weight: 600;
+}
+#modeSeg button[data-m="human"].need-on {
+  background: rgba(180, 35, 24, 0.12);
+  color: #b42318;
+  border-color: rgba(180, 35, 24, 0.35);
+}
+@keyframes needPulse {
+  0%, 100% { background: rgba(180, 35, 24, 0.1); }
+  50% { background: rgba(180, 35, 24, 0.18); }
+}
 
 .avatar-wrap { position: relative; flex: none; width: 42px; height: 42px; }
 .avatar {
@@ -1156,7 +1189,7 @@ textarea.field { min-height: 70px; resize: vertical; line-height: 1.45; }
           <button class="chip" data-f="facebook"><span data-ico="facebook"></span>Facebook</button>
           <button class="chip" data-f="instagram"><span data-ico="instagram"></span>Instagram</button>
           <button class="chip" data-f="unread">Непрочитані</button>
-          <button class="chip" data-f="needs">Менеджеру</button>
+          <button class="chip need-chip" data-f="needs">Менеджеру<span class="need-count hidden" id="needCount">0</span></button>
         </div>
         <div class="search"><input class="admin-input" id="search" placeholder="Пошук за ім'ям або текстом…"></div>
         <div class="list" id="list"></div>
@@ -1523,6 +1556,29 @@ function notifyIncoming(ev) {
     } catch {}
   }
 }
+function notifyHandoff(ev) {
+  if (!ev) return;
+  const title = ev.title || 'Клієнт';
+  const preview = ev.preview || ev.reason || 'Потрібен менеджер';
+  pushToast({
+    conversation_id: ev.conversation_id,
+    title: `Менеджер · ${title}`,
+    preview,
+    is_new: true,
+  });
+  playNotifSound();
+  flashTitle(`Потрібен менеджер: ${title}`);
+  if (state.notifEnabled && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+    try {
+      const n = new Notification(`Потрібен менеджер · ${title}`, {
+        body: preview,
+        tag: `handoff-${ev.conversation_id || 'x'}`,
+        renotify: true,
+      });
+      n.onclick = () => { window.focus(); n.close(); };
+    } catch {}
+  }
+}
 $('#btnNotif')?.addEventListener('click', () => enableBrowserNotifs());
 
 /* ---------- list ---------- */
@@ -1534,25 +1590,42 @@ async function refreshList() {
   if (state.q) p.set('q', state.q);
   const allP = new URLSearchParams();
   if (state.q) allP.set('q', state.q);
-  const [filtered, all] = await Promise.all([
+  const needP = new URLSearchParams(allP);
+  needP.set('needs_human', 'true');
+  const [filtered, all, needs] = await Promise.all([
     api('/conversations?' + p),
     state.filter === 'unread' ? api('/conversations?' + allP) : Promise.resolve(null),
+    state.filter === 'needs' ? Promise.resolve(null) : api('/conversations?' + needP),
   ]);
   state.convs = filtered;
+  state.needTotal = (needs || (state.filter === 'needs' ? filtered : [])).length;
   renderList();
   updateInboxBadge(all || state.convs);
 }
+function updateNeedCount() {
+  const n = Number(state.needTotal || 0) || (state.convs || []).filter(c => c.needs_human).length;
+  const el = $('#needCount');
+  if (!el) return;
+  el.textContent = String(n);
+  el.classList.toggle('hidden', !n);
+}
 function renderList() {
   const el = $('#list');
+  updateNeedCount();
   if (!state.convs.length) { el.innerHTML = '<div class="empty">Розмов поки немає</div>'; return; }
-  el.innerHTML = state.convs.map(c => `
+  el.innerHTML = state.convs.map(c => {
+    const preview = c.needs_human
+      ? (`🚨 ${c.handoff_reason || 'Потрібен менеджер'}` + (c.last_text ? ` · ${c.last_text}` : ''))
+      : ((c.mode === 'human' ? '👤 ' : '') + (c.last_text || ''));
+    return `
     <div class="conv ${state.active && state.active.id === c.id ? 'active' : ''}${c.needs_human ? ' needs-human' : ''}" data-id="${c.id}">
       ${avatarBlock(c)}
       <div class="conv-main">
         <div class="row"><b><span class="name">${esc(title(c))}</span></b>${c.needs_human ? '<span class="need-tag">Менеджер</span>' : ''}<span class="time">${fmtTime(c.last_message_at)}</span></div>
-        <div class="row"><span class="preview">${c.needs_human ? '' : (c.mode === 'human' ? '👤 ' : '')}${esc(c.last_text || '')}</span>${c.unread ? `<span class="badge">${c.unread}</span>` : ''}</div>
+        <div class="row"><span class="preview">${esc(preview)}</span>${c.unread ? `<span class="badge">${c.unread}</span>` : ''}</div>
       </div>
-    </div>`).join('');
+    </div>`;
+  }).join('');
 }
 $('#list').addEventListener('click', e => {
   const el = e.target.closest('.conv');
@@ -1590,14 +1663,17 @@ function renderChat(c, messages, keepScroll) {
   setHeaderAvatar(c);
   $('#hName').textContent = title(c);
   $('#hSub').innerHTML = `${chIcon(c.channel, 'lg')} ${chName(c.channel)} · ID …${esc(String(c.external_id).slice(-6))}`;
-  document.querySelectorAll('#modeSeg button').forEach(b => b.classList.toggle('on', b.dataset.m === c.mode));
+  document.querySelectorAll('#modeSeg button').forEach(b => {
+    b.classList.toggle('on', b.dataset.m === c.mode);
+    b.classList.toggle('need-on', b.dataset.m === 'human' && !!c.needs_human);
+  });
 
   const banner = $('#banner');
   const lines = [];
   banner.classList.remove('hot');
   if (c.needs_human) {
     const why = c.handoff_reason ? `: ${c.handoff_reason}` : '';
-    lines.push(`Потрібен менеджер${why}. Бот замовк, чат підсвічено, поки ви не відповісте.`);
+    lines.push(`Потрібен живий менеджер${why}. Бот замовк. Відповідайте клієнту — червона мітка зникне.`);
     banner.classList.add('hot');
   }
   if (c.window === 'closed') {
@@ -2067,9 +2143,10 @@ function connectSSE() {
   es.onmessage = ev => {
     const d = JSON.parse(ev.data);
     if (d.type === 'message' && d.direction === 'in') notifyIncoming(d);
+    if (d.type === 'handoff') notifyHandoff(d);
     clearTimeout(reloadT);
     reloadT = setTimeout(() => {
-      if (state.view === 'inbox' || d.type === 'sync' || d.type === 'message' || d.type === 'conversation') {
+      if (state.view === 'inbox' || d.type === 'sync' || d.type === 'message' || d.type === 'conversation' || d.type === 'handoff') {
         refreshList().catch(() => {});
         if (state.active && d.conversation_id === state.active.id) refreshActive().catch(() => {});
       } else if (state.view === 'analytics') {

@@ -1,6 +1,7 @@
 """SQLite-сховище: розмови, повідомлення, налаштування."""
 import copy
 import json
+import re
 import sqlite3
 import time
 from contextlib import contextmanager
@@ -85,6 +86,20 @@ CREATE TABLE IF NOT EXISTS agent_memory (
     until_id INTEGER NOT NULL DEFAULT 0,
     updated_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS catalog_sync (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    synced_at INTEGER NOT NULL DEFAULT 0,
+    products INTEGER NOT NULL DEFAULT 0,
+    chunks INTEGER NOT NULL DEFAULT 0,
+    ok INTEGER NOT NULL DEFAULT 0,
+    error TEXT,
+    source TEXT NOT NULL DEFAULT 'feed'
+);
+CREATE INDEX IF NOT EXISTS idx_catalog_name ON catalog_products(name);
+CREATE INDEX IF NOT EXISTS idx_catalog_category ON catalog_products(category);
+CREATE INDEX IF NOT EXISTS idx_catalog_stock ON catalog_products(in_stock);
+CREATE INDEX IF NOT EXISTS idx_rag_source ON rag_chunks(source);
+CREATE INDEX IF NOT EXISTS idx_knowledge_topic ON knowledge_articles(topic);
 """
 
 
@@ -125,6 +140,34 @@ def init_db() -> None:
             c.execute("ALTER TABLE conversations ADD COLUMN needs_human INTEGER NOT NULL DEFAULT 0")
         if "handoff_reason" not in cols:
             c.execute("ALTER TABLE conversations ADD COLUMN handoff_reason TEXT")
+        _ensure_fts(c)
+        row = c.execute("SELECT id FROM catalog_sync WHERE id=1").fetchone()
+        if not row:
+            c.execute(
+                "INSERT INTO catalog_sync(id, synced_at, products, chunks, ok) VALUES(1, 0, 0, 0, 0)"
+            )
+        # Якщо товари вже є, а FTS порожній — перебудувати індекс без нового фіда.
+        cat_n = c.execute("SELECT COUNT(*) FROM catalog_products").fetchone()[0]
+        fts_n = c.execute("SELECT COUNT(*) FROM catalog_fts").fetchone()[0]
+        if cat_n and not fts_n:
+            _rebuild_catalog_fts(c)
+        kn_n = c.execute("SELECT COUNT(*) FROM knowledge_articles").fetchone()[0]
+        kfts_n = c.execute("SELECT COUNT(*) FROM knowledge_fts").fetchone()[0]
+        if kn_n and not kfts_n:
+            _rebuild_knowledge_fts(c)
+
+
+def _ensure_fts(c: sqlite3.Connection) -> None:
+    c.execute(
+        "CREATE VIRTUAL TABLE IF NOT EXISTS catalog_fts USING fts5("
+        "product_id UNINDEXED, name, category, fabric, colors, body, "
+        "tokenize = 'unicode61 remove_diacritics 2')"
+    )
+    c.execute(
+        "CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_fts USING fts5("
+        "article_id UNINDEXED, title, tags, body, "
+        "tokenize = 'unicode61 remove_diacritics 2')"
+    )
 
 
 def now() -> int:
@@ -663,10 +706,65 @@ def _decode_product(row) -> dict:
     return item
 
 
+def _rebuild_catalog_fts(c: sqlite3.Connection) -> None:
+    c.execute("DELETE FROM catalog_fts")
+    rows = c.execute("SELECT * FROM catalog_products").fetchall()
+    for row in rows:
+        product = _decode_product(row)
+        name, category, fabric, colors, body = _product_fts_fields(product)
+        c.execute(
+            "INSERT INTO catalog_fts(product_id, name, category, fabric, colors, body) VALUES(?,?,?,?,?,?)",
+            (product["id"], name, category, fabric, colors, body),
+        )
+
+
+def _product_fts_fields(product: dict) -> tuple[str, str, str, str, str]:
+    facts = product.get("facts") if isinstance(product.get("facts"), dict) else {}
+    if isinstance(product.get("facts"), str):
+        try:
+            facts = json.loads(product["facts"]) or {}
+        except (ValueError, TypeError):
+            facts = {}
+    name = str(product.get("name") or "")
+    category = str(product.get("category") or "")
+    fabric = str(facts.get("fabric") or "")
+    colors = " ".join(str(x) for x in (facts.get("colors") or []))
+    sizes = " ".join(
+        str(s.get("label") or "")
+        for s in (product.get("sizes") or [])
+        if isinstance(s, dict)
+    )
+    body = " ".join(
+        part for part in (
+            product.get("slug") or "",
+            product.get("description") or "",
+            str(facts.get("short") or ""),
+            str(facts.get("summary") or ""),
+            str(facts.get("article") or ""),
+            colors,
+            fabric,
+            sizes,
+            " ".join(_search_folds_expand(name)),
+        ) if part
+    )
+    return name, category, fabric, colors, body
+
+
+def _search_folds_expand(text: str) -> list[str]:
+    low = (text or "").lower()
+    extra = []
+    for src, dst in _SEARCH_FOLDS:
+        if src in low or dst in low:
+            extra.extend([src, dst])
+    return extra
+
+
 def replace_catalog(products: list[dict]) -> int:
+    """Повна заміна каталогу з фіда + перебудова FTS в одній транзакції."""
     ts = now()
     with conn() as c:
         c.execute("DELETE FROM catalog_products")
+        c.execute("DELETE FROM catalog_fts")
         for p in products:
             c.execute(
                 "INSERT INTO catalog_products(id, slug, name, price, old_price, stock, in_stock, category, sizes, description, url, images, facts, updated_at)"
@@ -680,7 +778,61 @@ def replace_catalog(products: list[dict]) -> int:
                     json.dumps(p.get("facts") or {}, ensure_ascii=False), ts,
                 ),
             )
+            name, category, fabric, colors, body = _product_fts_fields(p)
+            c.execute(
+                "INSERT INTO catalog_fts(product_id, name, category, fabric, colors, body) VALUES(?,?,?,?,?,?)",
+                (p["id"], name, category, fabric, colors, body),
+            )
     return len(products)
+
+
+def set_catalog_sync(
+    *,
+    products: int | None = None,
+    chunks: int | None = None,
+    ok: bool = True,
+    error: str | None = None,
+    touch_time: bool = True,
+) -> None:
+    status = catalog_sync_status()
+    products_n = products if products is not None else int(status.get("products") or 0)
+    chunks_n = chunks if chunks is not None else int(status.get("chunks") or 0)
+    synced_at = now() if touch_time else int(status.get("synced_at") or 0)
+    with conn() as c:
+        c.execute(
+            "INSERT INTO catalog_sync(id, synced_at, products, chunks, ok, error, source) VALUES(1,?,?,?,?,?,?)"
+            " ON CONFLICT(id) DO UPDATE SET synced_at=excluded.synced_at, products=excluded.products,"
+            " chunks=excluded.chunks, ok=excluded.ok, error=excluded.error, source=excluded.source",
+            (synced_at, products_n, chunks_n, 1 if ok else 0, (error or "")[:500], "feed"),
+        )
+
+
+def catalog_sync_status() -> dict:
+    with conn() as c:
+        row = c.execute("SELECT * FROM catalog_sync WHERE id=1").fetchone()
+        count = c.execute("SELECT COUNT(*) FROM catalog_products").fetchone()[0]
+    if not row:
+        return {"synced_at": 0, "products": count, "chunks": 0, "ok": False, "error": None, "age_hours": None}
+    data = dict(row)
+    synced = int(data.get("synced_at") or 0)
+    age = ((now() - synced) / 3600) if synced else None
+    return {
+        "synced_at": synced,
+        "products": int(data.get("products") or count),
+        "chunks": int(data.get("chunks") or 0),
+        "ok": bool(data.get("ok")),
+        "error": data.get("error") or None,
+        "age_hours": round(age, 2) if age is not None else None,
+        "catalog_count": count,
+    }
+
+
+def catalog_is_stale(max_age_hours: int | None = None) -> bool:
+    hours = max_age_hours if max_age_hours is not None else getattr(cfg, "catalog_sync_hours", 24)
+    status = catalog_sync_status()
+    if not status.get("ok") or not status.get("synced_at") or not status.get("catalog_count"):
+        return True
+    return (now() - int(status["synced_at"])) >= max(1, int(hours)) * 3600
 
 
 def list_catalog() -> list[dict]:
@@ -693,6 +845,41 @@ def get_catalog_product(product_id: int) -> dict | None:
     with conn() as c:
         row = c.execute("SELECT * FROM catalog_products WHERE id=?", (product_id,)).fetchone()
     return _decode_product(row) if row else None
+
+
+def get_catalog_products(ids: list[int]) -> list[dict]:
+    clean = []
+    for raw in ids:
+        try:
+            clean.append(int(raw))
+        except (TypeError, ValueError):
+            continue
+    if not clean:
+        return []
+    placeholders = ",".join("?" for _ in clean)
+    with conn() as c:
+        rows = c.execute(
+            f"SELECT * FROM catalog_products WHERE id IN ({placeholders})",
+            clean,
+        ).fetchall()
+    by_id = {}
+    for r in rows:
+        item = _decode_product(r)
+        by_id[item["id"]] = item
+    return [by_id[i] for i in clean if i in by_id]
+
+
+def _fts_match_query(tokens: list[str]) -> str | None:
+    """Безпечний MATCH для FTS5: токени через OR, з префіксом."""
+    parts = []
+    for token in tokens:
+        clean = re.sub(r"[^\w]+", "", token, flags=re.UNICODE)
+        if len(clean) < 2:
+            continue
+        parts.append(f'"{clean}"*')
+    if not parts:
+        return None
+    return " OR ".join(parts)
 
 
 _SEARCH_STOP = {
@@ -741,47 +928,74 @@ def _search_tokens(query: str) -> list[str]:
     return out
 
 
+def _score_catalog_product(product: dict, q: str, tokens: list[str]) -> int:
+    facts = product.get("facts") or {}
+    name = (product.get("name") or "").lower()
+    category = (product.get("category") or "").lower()
+    fabric = str(facts.get("fabric") or "").lower()
+    extra = " ".join([
+        product.get("slug") or "",
+        product.get("description") or "",
+        str(facts.get("short") or ""),
+        str(facts.get("summary") or ""),
+        " ".join(facts.get("colors") or []),
+        str(facts.get("article") or ""),
+    ]).lower()
+    score = 0
+    name_hits = 0
+    for token in tokens:
+        if token in name:
+            score += 6
+            name_hits += 1
+        elif token in category:
+            score += 3
+        elif token in fabric:
+            score += 4
+        elif token in extra:
+            score += 1
+    if tokens and name_hits == len(tokens):
+        score += 8
+    if q and q in name:
+        score += 10
+    if "комплект" in name and "комплект" not in q:
+        score -= 7
+    return score
+
+
 def search_catalog_text(query: str, limit: int = 8) -> list[dict]:
+    """FTS-кандидати + точковий реранг по назві/тканині/аліасах."""
     q = (query or "").strip().lower()
     if not q:
         return []
     tokens = _search_tokens(q)
     if not tokens:
         tokens = [t for t in q.split() if len(t) >= 2][:4]
+    if not tokens:
+        return []
+
+    candidates: list[dict] = []
+    match = _fts_match_query(tokens)
+    if match:
+        try:
+            with conn() as c:
+                rows = c.execute(
+                    "SELECT product_id FROM catalog_fts WHERE catalog_fts MATCH ? LIMIT ?",
+                    (match, max(limit * 8, 40)),
+                ).fetchall()
+            ids = [int(r["product_id"]) for r in rows]
+            candidates = get_catalog_products(ids)
+        except sqlite3.Error:
+            candidates = []
+
+    if not candidates:
+        # Фолбек: повний скан, якщо FTS порожній або ще не збудований.
+        candidates = list_catalog()
+
     scored = []
-    for p in list_catalog():
-        facts = p.get("facts") or {}
-        name = (p.get("name") or "").lower()
-        category = (p.get("category") or "").lower()
-        fabric = str(facts.get("fabric") or "").lower()
-        extra = " ".join([
-            p.get("slug") or "",
-            p.get("description") or "",
-            str(facts.get("short") or ""),
-            str(facts.get("summary") or ""),
-            " ".join(facts.get("colors") or []),
-            str(facts.get("article") or ""),
-        ]).lower()
-        score = 0
-        name_hits = 0
-        for token in tokens:
-            if token in name:
-                score += 6
-                name_hits += 1
-            elif token in category:
-                score += 3
-            elif token in fabric:
-                score += 4
-            elif token in extra:
-                score += 1
-        if tokens and name_hits == len(tokens):
-            score += 8
-        if q and q in name:
-            score += 10
-        if "комплект" in name and "комплект" not in q:
-            score -= 7
+    for product in candidates:
+        score = _score_catalog_product(product, q, tokens)
         if score > 0:
-            scored.append((score, name, p))
+            scored.append((score, (product.get("name") or "").lower(), product))
     scored.sort(key=lambda x: (-x[0], x[1]))
     return [p for _, _, p in scored[:limit]]
 
@@ -799,9 +1013,16 @@ def replace_chunks(source: str, chunks: list[dict]) -> None:
             )
 
 
-def list_chunks() -> list[dict]:
+def list_chunks(source: str | None = None, *, embedded_only: bool = False) -> list[dict]:
+    sql = "SELECT source, ref, text, embedding FROM rag_chunks WHERE 1=1"
+    args: list = []
+    if source:
+        sql += " AND source=?"
+        args.append(source)
+    if embedded_only:
+        sql += " AND embedding IS NOT NULL AND embedding != '' AND embedding != 'null'"
     with conn() as c:
-        rows = c.execute("SELECT source, ref, text, embedding FROM rag_chunks").fetchall()
+        rows = c.execute(sql, args).fetchall()
     out = []
     for r in rows:
         item = dict(r)
@@ -810,6 +1031,8 @@ def list_chunks() -> list[dict]:
             item["embedding"] = json.loads(raw) if raw else None
         except ValueError:
             item["embedding"] = None
+        if embedded_only and not item["embedding"]:
+            continue
         out.append(item)
     return out
 
@@ -857,7 +1080,50 @@ def upsert_knowledge(articles: list[dict], origin: str = "static") -> int:
                 ),
             )
             written += 1
+        _rebuild_knowledge_fts(c)
     return written
+
+
+def _rebuild_knowledge_fts(c: sqlite3.Connection) -> None:
+    c.execute("DELETE FROM knowledge_fts")
+    rows = c.execute("SELECT id, title, tags, body FROM knowledge_articles").fetchall()
+    for row in rows:
+        try:
+            tags = json.loads(row["tags"] or "[]")
+        except (ValueError, TypeError):
+            tags = []
+        c.execute(
+            "INSERT INTO knowledge_fts(article_id, title, tags, body) VALUES(?,?,?,?)",
+            (row["id"], row["title"] or "", " ".join(str(t) for t in tags), row["body"] or ""),
+        )
+
+
+def search_knowledge_ids(query: str, limit: int = 8) -> list[str]:
+    tokens = _search_tokens(query)
+    if not tokens:
+        raw = (query or "").lower().split()
+        tokens = [t for t in raw if len(t) >= 3][:5]
+    match = _fts_match_query(tokens)
+    if not match:
+        return []
+    try:
+        with conn() as c:
+            rows = c.execute(
+                "SELECT article_id FROM knowledge_fts WHERE knowledge_fts MATCH ? LIMIT ?",
+                (match, limit),
+            ).fetchall()
+        return [str(r["article_id"]) for r in rows]
+    except sqlite3.Error:
+        return []
+
+
+def get_knowledge(article_id: str) -> dict | None:
+    with conn() as c:
+        row = c.execute(
+            "SELECT id, topic, title, tags, body, origin, updated_at FROM knowledge_articles WHERE id=?",
+            (article_id,),
+        ).fetchone()
+    return _decode_article(row) if row else None
 
 
 def get_draft(conversation_id: int) -> dict:

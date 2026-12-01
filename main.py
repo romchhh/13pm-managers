@@ -80,7 +80,17 @@ async def lifespan(_: FastAPI):
     cfg.validate()
     db.init_db()
     from app.agent import set_notify
-    set_notify(lambda cid: hub.publish({"type": "message", "conversation_id": cid, "direction": "out"}))
+
+    def _agent_notify(cid, **extra):
+        payload = {
+            "type": extra.pop("type", "message"),
+            "conversation_id": cid,
+            "direction": extra.pop("direction", "out"),
+        }
+        payload.update(extra)
+        hub.publish(payload)
+
+    set_notify(_agent_notify)
     m = conncfg.get_meta()
     log.info("Старт. DRY_RUN=%s, Graph API %s, token=%s",
              m["dry_run"], m["graph_version"], "yes" if m["page_access_token"] else "no")
@@ -124,14 +134,30 @@ async def lifespan(_: FastAPI):
                 log.exception("IG initial sync failed")
 
     async def _catalog_loop():
-        await asyncio.sleep(2)
+        """Оновлення фіда раз на добу (CATALOG_SYNC_HOURS), одразу якщо каталог застарів."""
+        await asyncio.sleep(3)
         while True:
             try:
-                result = await catalog.sync_catalog()
-                log.info("Catalog sync: %s", result)
-            except Exception:
+                hours = getattr(cfg, "catalog_sync_hours", 24)
+                if db.catalog_is_stale(hours):
+                    result = await catalog.sync_catalog()
+                    log.info("Catalog daily sync: %s", result)
+                    wait = max(3600, hours * 3600)
+                else:
+                    status = db.catalog_sync_status()
+                    age = int(time.time()) - int(status.get("synced_at") or 0)
+                    wait = max(300, hours * 3600 - age)
+                    log.info(
+                        "Catalog fresh (%s товарів, вік %.1f год), наступне оновлення через %.1f год",
+                        status.get("catalog_count") or status.get("products"),
+                        age / 3600,
+                        wait / 3600,
+                    )
+            except Exception as e:
                 log.exception("catalog sync")
-            await asyncio.sleep(30 * 60)
+                db.set_catalog_sync(ok=False, error=str(e), touch_time=False)
+                wait = 3600
+            await asyncio.sleep(wait)
 
     boot_task = asyncio.create_task(_bootstrap())
     sync_task = asyncio.create_task(_sync_loop())
@@ -243,6 +269,47 @@ async def webhook_receive(request: Request, background: BackgroundTasks):
     for ev in meta.parse_webhook(payload):
         background.add_task(handle_event, ev)
     return {"status": "ok"}  # Meta чекає швидку відповідь 200
+
+
+@app.post("/webhook/mono")
+async def webhook_mono(request: Request, background: BackgroundTasks):
+    """Monobank acquiring: success → НП + CRM + повідомлення клієнту."""
+    from app import mono as mono_wh
+
+    raw = await request.body()
+    x_sign = request.headers.get("x-sign") or request.headers.get("X-Sign")
+    if not await mono_wh.verify_signature(raw, x_sign):
+        log.warning("Mono webhook: невірний x-sign")
+        raise HTTPException(403, "Invalid mono signature")
+    try:
+        payload = json.loads(raw) if raw else {}
+    except ValueError:
+        raise HTTPException(400, "Bad JSON")
+    if not isinstance(payload, dict):
+        raise HTTPException(400, "Bad payload")
+    background.add_task(_handle_mono_webhook, payload)
+    return {"status": "ok"}
+
+
+async def _handle_mono_webhook(payload: dict) -> None:
+    from app import mono as mono_wh
+
+    try:
+        result = await mono_wh.handle_invoice_status(payload)
+        log.info(
+            "Mono webhook: status=%s invoice=%s result=%s",
+            payload.get("status"),
+            payload.get("invoiceId"),
+            {k: result.get(k) for k in ("ok", "already", "ignored", "conversation_id", "ttn", "notified", "error")},
+        )
+        if result.get("conversation_id") and result.get("notified"):
+            hub.publish({
+                "type": "message",
+                "direction": "out",
+                "conversation_id": result["conversation_id"],
+            })
+    except Exception:
+        log.exception("Mono webhook handler")
 
 
 async def handle_event(ev: dict) -> None:
@@ -677,6 +744,21 @@ async def sync_inbox(request: Request, _: None = Depends(require_auth)):
         "instagram": ig,
         "webhook_subscription": {"app": app_sub, "facebook": sub_fb, "instagram": sub_ig},
     }
+
+
+@app.get("/api/catalog")
+async def catalog_status(_: None = Depends(require_auth)):
+    status = db.catalog_sync_status()
+    status["stale"] = db.catalog_is_stale()
+    status["sync_every_hours"] = cfg.catalog_sync_hours
+    return status
+
+
+@app.post("/api/catalog/sync")
+async def catalog_sync_now(_: None = Depends(require_auth)):
+    """Примусово оновити каталог і базу знань з фіда / сайту."""
+    result = await catalog.sync_catalog()
+    return {"result": result, "status": db.catalog_sync_status()}
 
 
 async def _public_webhook_url(request: Request | None = None) -> str | None:
