@@ -194,19 +194,28 @@ def split_text(text: str, limit: int, by_bytes: bool = False) -> list[str]:
 def _actor_id(channel: str) -> str:
     """Куди POST /messages і /message_attachments.
 
-    Для Instagram із Page Access Token потрібен саме PAGE_ID:
-    POST /{ig-id}/messages часто дає (#100) The requested user cannot be found.
-    IG_ID лишаємо лише як fallback (System User без призначеної Page).
+    Page Access Token: завжди /me — Graph підставляє сторінку з токена.
+    Так не ловимо (#100) Page ID in request does not match page ID in access token,
+    коли в БД лишився старий page_id після зміни сторінки.
+
+    IG_ID — лише fallback без page-токена (System User).
     """
     m = conncfg.get_meta()
     page_id = (m.get("page_id") or "").strip()
+    ig_id = (m.get("ig_id") or "").strip()
+    if conncfg.page_token():
+        if channel == "instagram" and not page_id and ig_id:
+            return ig_id
+        if channel == "facebook" and not page_id and not ig_id:
+            # все одно пробуємо me — токен сам визначить сторінку
+            pass
+        return "me"
     if channel == "instagram":
         if page_id:
             return page_id
-        actor_id = (m.get("ig_id") or "").strip()
-        if not actor_id:
-            raise MetaError("Instagram не підключений — перевір статус у вкладці Підключення")
-        return actor_id
+        if ig_id:
+            return ig_id
+        raise MetaError("Instagram не підключений — перевір статус у вкладці Підключення")
     if not page_id:
         raise MetaError("Facebook Page не підключена — перевір статус у вкладці Підключення")
     return page_id
@@ -222,6 +231,26 @@ def _require_send_window(last_user_ts: int | None) -> str:
     return state
 
 
+async def _heal_page_id_from_token(token: str) -> str | None:
+    """Підтягує page_id з /me токена, якщо в БД застарів."""
+    try:
+        r = await client().get(
+            f"{_graph()}/me",
+            params={"fields": "id,name", "access_token": token},
+        )
+        data = r.json() if r.content else {}
+        pid = str((data or {}).get("id") or "").strip()
+        if r.status_code >= 400 or not pid:
+            return None
+        name = (data.get("name") or "").strip()
+        conncfg.save_meta({"page_id": pid, "page_name": name or conncfg.get_meta().get("page_name") or ""})
+        log.info("Meta page_id healed from token /me: %s (%s)", pid, name)
+        return pid
+    except Exception:
+        log.exception("heal page_id")
+        return None
+
+
 async def _post_message(channel: str, recipient_id: str, message: dict, state: str) -> str | None:
     token = conncfg.page_token()
     if not token:
@@ -233,19 +262,37 @@ async def _post_message(channel: str, recipient_id: str, message: dict, state: s
     else:
         payload["messaging_type"] = "MESSAGE_TAG"
         payload["tag"] = "HUMAN_AGENT"
-    try:
-        r = await client().post(
-            f"{_graph()}/{actor_id}/messages", json=payload,
+
+    async def _do(actor: str):
+        return await client().post(
+            f"{_graph()}/{actor}/messages", json=payload,
             headers={"Authorization": f"Bearer {token}"},
         )
+
+    try:
+        r = await _do(actor_id)
     except httpx.HTTPError as e:
         raise MetaError(f"Мережева помилка: {e}") from e
     try:
         data = r.json()
     except ValueError:
         data = {}
-    if r.status_code >= 400 or "error" in data:
-        err = data.get("error", {})
+    err = data.get("error", {}) if isinstance(data, dict) else {}
+    err_msg = str(err.get("message") or "")
+    if (
+        (r.status_code >= 400 or err)
+        and "page id in request does not match" in err_msg.lower()
+        and actor_id != "me"
+    ):
+        await _heal_page_id_from_token(token)
+        try:
+            r = await _do("me")
+            data = r.json() if r.content else {}
+            err = data.get("error", {}) if isinstance(data, dict) else {}
+        except Exception:
+            log.exception("retry /me after page_id mismatch")
+    if r.status_code >= 400 or (isinstance(data, dict) and "error" in data):
+        err = data.get("error", {}) if isinstance(data, dict) else {}
         raise MetaError(f"Meta API: ({err.get('code', r.status_code)}) {err.get('message', r.text[:200])}")
     return data.get("message_id") or data.get("id")
 

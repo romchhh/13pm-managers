@@ -204,13 +204,20 @@ async def probe_status() -> dict[str, Any]:
                 return result
 
             page = None
+            token_page_id = str((result.get("token_actor") or {}).get("id") or "").strip()
 
-            # 1) явний page_id з налаштувань
-            if m.get("page_id"):
+            # 1) явний page_id з налаштувань — лише якщо збігається з токеном
+            stored_pid = str(m.get("page_id") or "").strip()
+            if stored_pid and (not token_page_id or stored_pid == token_page_id):
                 try:
-                    page = await _fetch_page_with_ig(client, m["page_id"], token)
+                    page = await _fetch_page_with_ig(client, stored_pid, token)
                 except ValueError:
-                    page = {"id": m["page_id"], "name": m.get("page_name") or ""}
+                    page = None
+            elif stored_pid and token_page_id and stored_pid != token_page_id:
+                log.warning(
+                    "Stale page_id in settings %s ≠ token page %s — refreshing from token",
+                    stored_pid, token_page_id,
+                )
 
             # 2) /me як Page (звичайний Page Access Token)
             if page is None and me_ok:
@@ -218,6 +225,11 @@ async def probe_status() -> dict[str, Any]:
                     page = await _fetch_page_with_ig(client, "me", token)
                 except ValueError:
                     page = None
+            if page is None and token_page_id:
+                page = {
+                    "id": token_page_id,
+                    "name": (result.get("token_actor") or {}).get("name") or m.get("page_name") or "",
+                }
 
             # 3) сторінки, доступні user / system user токену
             if page is None and me_ok:

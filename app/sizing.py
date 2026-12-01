@@ -61,9 +61,10 @@ def _to_kg(raw: str | float | int | None) -> int | None:
 
 
 def _clean(text: str) -> str:
-    # «1, 68» / «1,76» → метри без зайвих пробілів
-    text = re.sub(r"\b(1)\s*,\s*(\d{1,2})\b", r"\1.\2", text or "", flags=re.I)
-    text = text.replace(",", ".")
+    text = text or ""
+    # «1,76» / «1, 76» → метри; «185, 80» лишаємо як пару чисел
+    text = re.sub(r"\b(1)\s*,\s*(\d{1,2})\b(?!\s*\d)", r"\1.\2", text, flags=re.I)
+    text = re.sub(r"(?<=\d),(?=\d)", ".", text)  # 80,5 кг
     return text.lower()
 
 
@@ -97,6 +98,12 @@ def parse_measurements(*texts: str) -> dict[str, Any]:
         (r"(\d{2,3})\s*см.{0,20}(\d{2,3})\s*кг", False),
         (r"(?<!\d)(1[5-9]\d|2[0-1]\d)\s*[-–/]\s*(\d{2,3})(?!\d)", False),
         (r"(?<!\d)(1[5-9]\d|2[0-1]\d)\s*/\s*(\d{2,3})(?!\d)", False),
+        # Найчастіше в чаті: «185 80», «185, 80», «1.85 80»
+        (r"(?<!\d)(1[5-9]\d|2[0-1]\d)\s*[,\s]+\s*(\d{2,3})(?!\d)", False),
+        (r"(?<!\d)(1\.\d{1,2})\s+[,\s]*(\d{2,3})(?!\d)", False),
+        # «80кг 185» / «80 185см»
+        (r"(?<!\d)(\d{2,3})\s*кг\s+[^\d]{0,12}(?<!\d)(1[5-9]\d|2[0-1]\d)\b", True),
+        (r"(?<!\d)(\d{2,3})\s+[,\s]*(1[5-9]\d|2[0-1]\d)\s*(?:см|зріст|р[іо]ст)?\b", True),
     ]
     for pattern, swap in patterns:
         match = re.search(pattern, folded, re.I | re.S)

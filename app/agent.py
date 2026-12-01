@@ -1110,26 +1110,76 @@ async def _escalate(conv: dict, reason: str, customer_msg: str | None = None) ->
     return await _send_customer_message(conv, body)
 
 
+def _recent_user_texts(history: list[dict], text: str, limit: int = 4) -> list[str]:
+    recent = [
+        (m.get("text") or "").strip()
+        for m in history[-(limit * 2) :]
+        if m.get("direction") == "in" and (m.get("text") or "").strip()
+    ]
+    if not recent or recent[-1] != (text or "").strip():
+        recent.append((text or "").strip())
+    return [t for t in recent if t][-limit:]
+
+
+def _wants_size_help(text: str) -> bool:
+    t = (text or "").lower()
+    return bool(
+        "size_help" in t
+        or "підібрати мій розмір" in t
+        or re.search(r"допомо(жи|жіть).{0,24}розмір|як підібрати розмір|підкаж(іть|и).{0,20}розмір", t)
+    )
+
+
+def _bot_asked_measurements(history: list[dict]) -> bool:
+    for m in history[-6:]:
+        if m.get("direction") != "out":
+            continue
+        body = (m.get("text") or "").lower()
+        if "зріст" in body and "ваг" in body:
+            return True
+    return False
+
+
 async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | None = None) -> str | None:
     reason = handoff.detect(text)
     if reason:
         await _escalate(conv, reason)
         return {"handled": True}
-    fit_early = sizing.suggest_from_text(text)
-    if fit_early.get("out_of_range") or fit_early.get("needs_manager"):
-        await _escalate(
-            conv,
-            fit_early.get("reason") or "розмір поза рядом / потрібен менеджер",
-            fit_early.get("say") or style.PHRASES["size_too_big"],
-        )
+
+    recent_user = _recent_user_texts(history, text)
+    parsed_now = sizing.parse_measurements(text)
+    fit_early = sizing.suggest_from_text(*recent_user)
+    # Кнопка / прохання підібрати — без LLM.
+    if _wants_size_help(text) and not parsed_now.get("complete"):
+        if fit_early.get("ok") and fit_early.get("size") and not fit_early.get("out_of_range"):
+            await _send_customer_message(conv, fit_early.get("say") or style.size_ok(fit_early["size"]))
+            return {"handled": True}
+        await _send_customer_message(conv, style.PHRASES["size_ask_fast"])
         return {"handled": True}
-    # Чисті заміри без питання про модель — відповідаємо шаблоном менеджера.
-    if (
+
+    if fit_early.get("out_of_range") or fit_early.get("needs_manager"):
+        # Ескалуємо лише коли заміри в цьому або свіжому повідомленні, не зі старої історії.
+        if parsed_now.get("complete") or (
+            _bot_asked_measurements(history) and sizing.parse_measurements(*recent_user[-2:]).get("complete")
+        ):
+            await _escalate(
+                conv,
+                fit_early.get("reason") or "розмір поза рядом / потрібен менеджер",
+                fit_early.get("say") or style.PHRASES["size_too_big"],
+            )
+            return {"handled": True}
+    # Чисті заміри / відповідь на прохання зросту-ваги — шаблон менеджера, без LLM.
+    can_direct_size = (
         fit_early.get("ok")
         and fit_early.get("size")
         and not re.search(r"браво|alpha|альфа|delta|дельта|куртк|штани|кофт|худі|wolf|зулу|charlie", text or "", re.I)
         and not re.search(r"цін|скільки|грн|є в наявност|колір", text or "", re.I)
-    ):
+        and (
+            parsed_now.get("complete")
+            or (_bot_asked_measurements(history) and bool(re.search(r"\d", text or "")))
+        )
+    )
+    if can_direct_size:
         await _send_customer_message(conv, fit_early.get("say") or style.size_ok(fit_early["size"]))
         return {"handled": True}
     if not cfg.openai_api_key:
