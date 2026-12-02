@@ -126,6 +126,8 @@ SYSTEM = """Тебе звати {name}. Ти менеджер {shop} ({site}) в
 - Оформлення: якщо розмір і товар відомі — проси ПІБ, телефон, місто і відділення НП. Не «зріст, вагу і місто».
 
 Каталог і фото:
+- Якщо неясно, який одяг цікавить (немає моделі в повідомленні й у чернетці items) — спочатку уточни: штани / куртка / худі (кнопки CAT_PANTS / CAT_JACKET / CAT_HOODIE). Не оформлюй і не save_draft без товару.
+- CAT_PANTS / «штани», CAT_JACKET / «куртка», CAT_HOODIE / «худі» — resolve_products або find_products_by_size(fit_size) і покажи 2–3 варіанти.
 - «Які куртки/штани» — resolve_products або find_products_by_size (якщо є fit_size), коротко порівняй 2–3 варіанти: різниця + ціна + чи є розмір.
 - Фото лише send_product_photos: інструмент сам пише підпис «Назва — ціна грн» перед фото кожного товару. Після sent додай 1–2 речення різниці й питання («яка цікавить?»).
 - «Скинув фото» тільки якщо ok і sent не порожній. Не надсилай безіменні фото пачкою без підписів.
@@ -1198,6 +1200,35 @@ def _wants_size_help(text: str) -> bool:
     )
 
 
+_PRODUCT_MENTION = re.compile(
+    r"браво|alpha|альфа|delta|дельта|куртк|штани|штан|кофт|худі|hoodie|wolf|зулу|charlie|"
+    r"softshell|софтшел|поло|жилет|кітель|cat_pants|cat_jacket|cat_hoodie|cat_other",
+    re.I,
+)
+_VAGUE_INTEREST = re.compile(
+    r"хочу\s+замовити|замовити\s+зі\s+знижк|цікавить|що\s+порекоменд|які\s+є\s*\?|"
+    r"що\s+є\s+в\s+наявност|оформити|бер(у|емо)|куплю|^замовити$|давайте\s+замов",
+    re.I,
+)
+
+
+def _needs_product_clarify(text: str, draft: dict, recent_user: list[str]) -> bool:
+    """True, якщо клієнт хоче купити/дивитись, але модель ще не названа."""
+    if draft.get("items"):
+        return False
+    blob = "\n".join([*(recent_user or []), text or ""])
+    if _PRODUCT_MENTION.search(blob):
+        return False
+    if _PRODUCT_MENTION.search(text or ""):
+        return False
+    if _VAGUE_INTEREST.search(text or ""):
+        return True
+    # Після підбору розміру «так» / коротке підтвердження без моделі
+    if draft.get("fit_size") and re.search(r"^(так|да|ок|ok|беру|давай|хочу)\b", (text or "").strip(), re.I):
+        return True
+    return False
+
+
 def _bot_asked_measurements(history: list[dict]) -> bool:
     for m in history[-6:]:
         if m.get("direction") != "out":
@@ -1217,16 +1248,39 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
     recent_user = _recent_user_texts(history, text)
     parsed_now = sizing.parse_measurements(text)
     fit_early = sizing.suggest_from_text(*recent_user)
+    draft_now = db.get_draft(conv["id"])
+    known_size = (
+        (fit_early.get("size") if fit_early.get("ok") and not fit_early.get("out_of_range") else None)
+        or draft_now.get("fit_size")
+    )
+
     # Кнопка / icebreaker / прохання підібрати — без LLM.
     if _wants_size_help(text) and not parsed_now.get("complete"):
-        if fit_early.get("ok") and fit_early.get("size") and not fit_early.get("out_of_range"):
-            await _send_customer_message(conv, fit_early.get("say") or style.size_ok(fit_early["size"]))
+        if known_size:
+            # Розмір уже є — одразу уточнюємо модель, не питаємо зріст знову.
+            if draft_now.get("items"):
+                await _send_customer_message(conv, style.size_ok(known_size, with_product=True))
+            else:
+                await _send_customer_message(
+                    conv,
+                    style.PHRASES["clarify_product_sized"].format(size=known_size),
+                    quick_replies=style.PRODUCT_QUICK,
+                )
             return {"handled": True}
         # Meta Ads FAQ уже попросив зріст/вагу — не дублюємо і не йдемо в human.
         from . import automation
         if automation.recently_asked_measurements(history):
             return {"handled": True}
         await _send_customer_message(conv, style.PHRASES["size_ask_fast"])
+        return {"handled": True}
+
+    if _needs_product_clarify(text, draft_now, recent_user):
+        body = (
+            style.PHRASES["clarify_product_sized"].format(size=known_size)
+            if known_size
+            else style.PHRASES["clarify_product"]
+        )
+        await _send_customer_message(conv, body, quick_replies=style.PRODUCT_QUICK)
         return {"handled": True}
 
     if fit_early.get("out_of_range") or fit_early.get("needs_manager"):

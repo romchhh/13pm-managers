@@ -157,6 +157,9 @@ def enrich_reply(text: str, draft: dict | None = None) -> tuple[str, list[dict],
             or len(set(re.findall(r"\b(XS|S|M|L|XL|XXL|2XL|3XL|4XL)\b", t, re.I))) >= 2
         ):
             quick.append({"title": SIZE_HELP_TITLE, "payload": SIZE_HELP_PAYLOAD})
+        elif re.search(r"штани,\s*куртк|що саме цікавить|що дивимось", t, re.I):
+            from . import style as style_mod
+            quick.extend(style_mod.PRODUCT_QUICK)
 
     return t, normalize_buttons(buttons), normalize_quick_replies(quick)
 
