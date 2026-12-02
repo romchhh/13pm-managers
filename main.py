@@ -5,6 +5,7 @@ import hmac
 import html
 import json
 import logging
+import re
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -349,14 +350,38 @@ async def handle_event(ev: dict) -> None:
 
         settings = db.get_settings()
         fresh = db.get_conversation(conv["id"]) or conv
+        inbound_text = (ev.get("text") or "").strip()
         if fresh.get("mode") != "bot":
-            db.flag_needs_human(fresh["id"])
-            hub.publish({"type": "conversation", "conversation_id": fresh["id"]})
-            log.info("Авто відповідь пропущена: mode=%s conv=%s", fresh.get("mode"), fresh.get("id"))
-        elif not settings["auto_reply_enabled"]:
+            # Чати, які авто-FAQ з реклами помилково кинув у human — повертаємо бота.
+            from app import automation
+            from app import sizing as sizing_mod
+            recent = db.list_messages(fresh["id"], limit=10)
+            page_faq = any(
+                m.get("direction") == "out"
+                and (m.get("sender") or "") == "page"
+                and automation.is_automated_page_echo(m.get("text") or "")
+                for m in recent
+            )
+            looks_like_measures = bool(sizing_mod.parse_measurements(inbound_text).get("complete")) or (
+                automation.recently_asked_measurements(recent)
+                and bool(re.search(r"\d", inbound_text))
+                and len(inbound_text) <= 48
+            )
+            resume_bot = page_faq and (
+                automation.is_size_icebreaker(inbound_text) or looks_like_measures
+            )
+            if resume_bot:
+                db.set_mode(fresh["id"], "bot")
+                fresh = db.get_conversation(fresh["id"]) or fresh
+                log.info("Повернули mode=bot після рекламного FAQ conv=%s", fresh["id"])
+            else:
+                db.flag_needs_human(fresh["id"])
+                hub.publish({"type": "conversation", "conversation_id": fresh["id"]})
+                log.info("Авто відповідь пропущена: mode=%s conv=%s", fresh.get("mode"), fresh.get("id"))
+        if fresh.get("mode") == "bot" and not settings["auto_reply_enabled"]:
             log.info("Авто відповідь вимкнена в налаштуваннях")
-        elif (ev.get("text") or "").strip():
-            await auto_reply(fresh, ev["text"], settings)
+        elif fresh.get("mode") == "bot" and inbound_text:
+            await auto_reply(fresh, inbound_text, settings)
     except Exception:
         log.exception("Помилка обробки події %s", ev)
 
@@ -372,18 +397,27 @@ async def handle_receipt(ev: dict) -> None:
 
 
 async def handle_echo(ev: dict) -> None:
-    """Повідомлення, надіслане від імені сторінки (наприклад, з рідного Instagram/Page Inbox)."""
+    """Повідомлення від імені сторінки (Page Inbox або авто-FAQ/icebreaker з реклами)."""
+    from app import automation
+
     conv, _ = db.upsert_conversation(ev["channel"], ev["customer_id"])
     if ev.get("mid") and db.attach_echo(conv["id"], ev["mid"], ev.get("text") or ""):
         return
+    text = ev.get("text") or ""
     msg = db.add_message(
-        conv["id"], "out", "page", ev.get("text") or "",
+        conv["id"], "out", "page", text,
         mid=ev.get("mid"), ts=ev.get("ts"),
         attachments=ev.get("attachments") or [],
         status="sent",
     )
     if msg:
-        if not db.has_recent_outbound(conv["id"]):
+        # Авто-привітання / FAQ з реклами («напишіть зріст і вагу») — лишаємо бота.
+        if automation.is_automated_page_echo(text):
+            if (db.get_conversation(conv["id"]) or {}).get("mode") != "bot":
+                db.set_mode(conv["id"], "bot")
+            log.info("Echo авто-FAQ/icebreaker — mode=bot conv=%s", conv["id"])
+        elif not db.has_recent_outbound(conv["id"]):
+            # Реальна відповідь з рідного інбоксу Meta → ручний режим
             db.set_mode(conv["id"], "human")
             db.clear_needs_human(conv["id"])
         hub.publish({"type": "message", "conversation_id": conv["id"]})

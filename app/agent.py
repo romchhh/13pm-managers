@@ -1186,7 +1186,11 @@ def _recent_user_texts(history: list[dict], text: str, limit: int = 4) -> list[s
 
 
 def _wants_size_help(text: str) -> bool:
+    from . import automation
+
     t = (text or "").lower()
+    if automation.is_size_icebreaker(t):
+        return True
     return bool(
         "size_help" in t
         or "підібрати мій розмір" in t
@@ -1213,10 +1217,14 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
     recent_user = _recent_user_texts(history, text)
     parsed_now = sizing.parse_measurements(text)
     fit_early = sizing.suggest_from_text(*recent_user)
-    # Кнопка / прохання підібрати — без LLM.
+    # Кнопка / icebreaker / прохання підібрати — без LLM.
     if _wants_size_help(text) and not parsed_now.get("complete"):
         if fit_early.get("ok") and fit_early.get("size") and not fit_early.get("out_of_range"):
             await _send_customer_message(conv, fit_early.get("say") or style.size_ok(fit_early["size"]))
+            return {"handled": True}
+        # Meta Ads FAQ уже попросив зріст/вагу — не дублюємо і не йдемо в human.
+        from . import automation
+        if automation.recently_asked_measurements(history):
             return {"handled": True}
         await _send_customer_message(conv, style.PHRASES["size_ask_fast"])
         return {"handled": True}
