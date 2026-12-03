@@ -423,6 +423,13 @@ def set_message_result(msg_id: int, status: str, mid: str | None = None, error: 
         return _decode_message(dict(c.execute("SELECT * FROM messages WHERE id=?", (msg_id,)).fetchone()))
 
 
+def delete_message(msg_id: int) -> bool:
+    """Прибирає повідомлення (проактивний follow-up, який Meta відхилила)."""
+    with conn() as c:
+        cur = c.execute("DELETE FROM messages WHERE id=?", (msg_id,))
+        return cur.rowcount > 0
+
+
 def mark_outbound_status(conv_id: int, *, mids: list[str] | None = None, watermark: int | None = None,
                          status: str = "delivered") -> int:
     """Оновлює статус вихідних повідомлень (delivered/seen) за mid або watermark."""

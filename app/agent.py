@@ -83,6 +83,7 @@ async def _send_customer_message(
     *,
     buttons: list[dict] | None = None,
     quick_replies: list[dict] | None = None,
+    drop_on_fail: bool = False,
 ) -> dict:
     fresh = db.get_conversation(conv["id"]) or conv
     body, btns, qr = messaging.enrich_reply(text, db.get_draft(conv["id"]))
@@ -105,13 +106,18 @@ async def _send_customer_message(
         if msg:
             db.set_message_result(msg["id"], "sent", mid=mid)
     except Exception as e:
+        err = str(e)
         if msg:
-            db.set_message_result(msg["id"], "failed", error=str(e))
-        return {"ok": False, "error": str(e)}
+            if drop_on_fail:
+                # Проактивний follow-up: не лишаємо «Не надіслано» у стрічці
+                db.delete_message(msg["id"])
+            else:
+                db.set_message_result(msg["id"], "failed", error=err[:300])
+        return {"ok": False, "error": err, "dropped": bool(drop_on_fail)}
     finally:
         if _notify:
             _notify(conv["id"])
-    return {"ok": True, "text": body, "buttons": btns, "quick_replies": qr}
+    return {"ok": True, "text": body, "buttons": btns, "quick_replies": qr, "message_id": msg["id"] if msg else None}
 
 
 SYSTEM = """Тебе звати {name}. Ти менеджер {shop} ({site}) в Instagram і Facebook.

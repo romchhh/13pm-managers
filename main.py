@@ -176,14 +176,30 @@ async def lifespan(_: FastAPI):
                     for hit in assist.list_followup_candidates():
                         conv = hit["conv"]
                         try:
-                            await _send_customer_message(conv, assist.followup_text())
-                            assist.mark_followup_sent(conv["id"])
-                            hub.publish({
-                                "type": "message",
-                                "direction": "out",
-                                "conversation_id": conv["id"],
-                            })
-                            log.info("Follow-up 30хв → conv=%s", conv.get("id"))
+                            sent = await _send_customer_message(
+                                conv, assist.followup_text(), drop_on_fail=True,
+                            )
+                            if sent.get("ok"):
+                                assist.mark_followup_sent(conv["id"])
+                                hub.publish({
+                                    "type": "message",
+                                    "direction": "out",
+                                    "conversation_id": conv["id"],
+                                })
+                                log.info("Follow-up 30хв → conv=%s", conv.get("id"))
+                            else:
+                                # Meta (#10) / вікно / токен — не спамимо і не лишаємо failed у чаті
+                                assist.mark_followup_blocked(
+                                    conv["id"], sent.get("error") or "send_failed",
+                                )
+                                hub.publish({
+                                    "type": "conversation",
+                                    "conversation_id": conv["id"],
+                                })
+                                log.warning(
+                                    "Follow-up skipped conv=%s: %s",
+                                    conv.get("id"), (sent.get("error") or "")[:180],
+                                )
                         except Exception:
                             log.exception("followup conv=%s", conv.get("id"))
             except Exception:

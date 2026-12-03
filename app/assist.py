@@ -246,14 +246,33 @@ def try_order_details_reply(conv: dict, text: str, history: list[dict] | None = 
     return {"handled": True, "send": order_thanks_text(), "kind": "order_thanks"}
 
 
+# Вже чекаємо відповідь клієнта — повторне «актуально ще?» зайве і часто валить Meta API
+_WAITING_CTA = re.compile(
+    r"бажаєте замовити|хочете замовити|можемо оформити|оформити відправк|"
+    r"напишіть(?:\s+будь ласка)?\s+(?:піб|п\.?\s*і\.?\s*б|телефон|зріст)|"
+    r"актуально ще|сьогодні відправили|підбер(у|емо)|яку модель|"
+    r"штани,\s*куртку|що саме цікавить|що дивимось",
+    re.I,
+)
+
+
 def needs_client_followup(conv: dict, history: list[dict] | None = None) -> bool:
     # Follow-up лише коли чат веде бот — не турбуємо human-діалог
     if (conv.get("mode") or "bot") != "bot":
+        return False
+    # Лише у відкритому 24h RESPONSE-вікні (без HUMAN_AGENT / без closed)
+    from . import meta as meta_api
+    if meta_api.window_status(conv.get("last_user_message_at")) != "open":
         return False
     history = history if history is not None else db.list_messages(conv["id"], limit=40)
     last_out = _last_out(history)
     last_in = _last_in(history)
     if not last_out:
+        return False
+    # Не пінгувати після фейлу Meta — і не плодити «Не надіслано»
+    if (last_out.get("status") or "") == "failed":
+        return False
+    if (last_out.get("sender") or "") != "bot":
         return False
     out_ts = int(last_out.get("created_at") or 0)
     if time.time() - out_ts < CLIENT_SILENT_FOLLOWUP_SEC:
@@ -266,13 +285,17 @@ def needs_client_followup(conv: dict, history: list[dict] | None = None) -> bool
     last_fu = int(draft.get("followup_sent_at") or 0)
     if last_fu and time.time() - last_fu < FOLLOWUP_COOLDOWN_SEC:
         return False
-    out_text = (last_out.get("text") or "").lower()
-    if "дякуємо за ваше замовлення" in out_text or "накладної" in out_text:
+    out_text = (last_out.get("text") or "").strip()
+    low = out_text.lower()
+    if "дякуємо за ваше замовлення" in low or "накладної" in low:
         return False
     if draft.get("order_thanks_sent") and not draft.get("payment_url"):
         return False
     # Не пінгувати одразу після ескалації / «менеджер звʼяжеться»
-    if "менеджер" in out_text and ("звʼяже" in out_text or "зв'яже" in out_text or "передав" in out_text):
+    if "менеджер" in low and ("звʼяже" in low or "зв'яже" in low or "передав" in low):
+        return False
+    # Вже є чіткий CTA / питання («Бажаєте замовити?») — другий пінг не потрібен
+    if _WAITING_CTA.search(out_text) or out_text.rstrip().endswith("?"):
         return False
     return True
 
@@ -280,6 +303,14 @@ def needs_client_followup(conv: dict, history: list[dict] | None = None) -> bool
 def mark_followup_sent(conv_id: int) -> None:
     draft = db.get_draft(conv_id)
     draft["followup_sent_at"] = int(time.time())
+    db.save_draft(conv_id, draft)
+
+
+def mark_followup_blocked(conv_id: int, reason: str = "") -> None:
+    """Meta відхилила проактивний пінг — більше не пробуємо в цьому вікні."""
+    draft = db.get_draft(conv_id)
+    draft["followup_sent_at"] = int(time.time())
+    draft["followup_blocked"] = (reason or "send_failed")[:300]
     db.save_draft(conv_id, draft)
 
 
