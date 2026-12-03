@@ -174,7 +174,13 @@ async def lifespan(_: FastAPI):
                         conv = hit["conv"]
                         text = hit["text"]
                         try:
-                            log.info("Assist loop → conv=%s", conv.get("id"))
+                            conv = assist.takeover_to_bot(conv["id"])
+                            hub.publish({
+                                "type": "conversation",
+                                "conversation_id": conv["id"],
+                                "mode": "bot",
+                            })
+                            log.info("Assist 1хв → mode=bot + reply conv=%s", conv.get("id"))
                             await auto_reply(conv, text, settings)
                         except Exception:
                             log.exception("assist loop conv=%s", conv.get("id"))
@@ -420,9 +426,15 @@ async def handle_event(ev: dict) -> None:
                 # Менеджер мовчить / ніч / дані замовлення — бот все одно допомагає
                 assist_ok = assist.should_assist_now(fresh, inbound_text, recent)
                 if assist_ok:
-                    log.info("Assist reply у mode=human conv=%s", fresh["id"])
+                    fresh = assist.takeover_to_bot(fresh["id"])
+                    hub.publish({
+                        "type": "conversation",
+                        "conversation_id": fresh["id"],
+                        "mode": "bot",
+                    })
+                    log.info("Assist → mode=bot + reply conv=%s", fresh["id"])
                 else:
-                    log.info("Авто відповідь пропущена: mode=%s conv=%s", fresh.get("mode"), fresh.get("id"))
+                    log.info("Авто відповідь пропущена: mode=%s conv=%s (чекаємо 1 хв)", fresh.get("mode"), fresh.get("id"))
         if not settings["auto_reply_enabled"]:
             log.info("Авто відповідь вимкнена в налаштуваннях")
         elif inbound_text and (fresh.get("mode") == "bot" or assist_ok):

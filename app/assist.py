@@ -10,9 +10,8 @@ from . import db, handoff, shop, sizing, style
 
 log = logging.getLogger("assist")
 
-# Клієнт написав, менеджер мовчить → бот підхоплює
-MANAGER_SILENT_DAY_SEC = 8 * 60
-MANAGER_SILENT_NIGHT_SEC = 0  # вночі — одразу на «безпечні» інтенти
+# Клієнт написав, менеджер мовчить 1 хв → бот відповідає і mode=bot
+MANAGER_SILENT_SEC = 60
 # Менеджер/бот написав, клієнт мовчить → м'яке нагадування
 CLIENT_SILENT_FOLLOWUP_SEC = 30 * 60
 FOLLOWUP_COOLDOWN_SEC = 10 * 3600
@@ -112,7 +111,10 @@ def _last_operator_out(messages: list[dict]) -> dict | None:
 
 
 def should_assist_now(conv: dict, text: str, history: list[dict] | None = None) -> bool:
-    """Чи бот має відповісти прямо зараз (навіть якщо mode=human)."""
+    """Чи бот має відповісти прямо зараз (навіть якщо mode=human).
+
+    Дані замовлення / заміри — одразу. Інше в human — після MANAGER_SILENT_SEC (фон-цикл).
+    """
     history = history if history is not None else db.list_messages(conv["id"], limit=30)
     text = (text or "").strip()
     if not text:
@@ -128,22 +130,20 @@ def should_assist_now(conv: dict, text: str, history: list[dict] | None = None) 
     if mode == "bot":
         return True
 
-    night = is_night()
-    if night and _SAFE_NIGHT.search(text):
-        return True
-
     last_in = _last_in(history)
     last_op = _last_operator_out(history)
-    # Нове повідомлення клієнта без відповіді менеджера
+    # Нове повідомлення клієнта без відповіді менеджера ≥ 1 хв
     if last_in and (not last_op or int(last_in.get("created_at") or 0) > int(last_op.get("created_at") or 0)):
-        wait = MANAGER_SILENT_NIGHT_SEC if night else MANAGER_SILENT_DAY_SEC
         age = time.time() - int(last_in.get("created_at") or time.time())
-        # На вебхуку age≈0: вдень чекаємо фон-цикл; вночі на safe — одразу
-        if wait <= 0 and night:
-            return bool(_SAFE_NIGHT.search(text) or looks_like_order_details(text))
-        if age >= wait:
+        if age >= MANAGER_SILENT_SEC:
             return True
     return False
+
+
+def takeover_to_bot(conv_id: int) -> dict:
+    """Перемикає чат у режим бота після тиші менеджера."""
+    db.set_mode(conv_id, "bot")
+    return db.get_conversation(conv_id) or {"id": conv_id, "mode": "bot"}
 
 
 def try_order_details_reply(conv: dict, text: str, history: list[dict] | None = None) -> dict | None:
@@ -210,10 +210,8 @@ def followup_text() -> str:
 
 
 def list_assist_candidates(silent_sec: int | None = None) -> list[dict[str, Any]]:
-    """Human-чати з останнім вхідним без відповіді менеджера."""
-    silent_sec = MANAGER_SILENT_DAY_SEC if silent_sec is None else silent_sec
-    if is_night():
-        silent_sec = min(silent_sec, 60)  # вночі підхоплюємо швидше
+    """Human-чати з останнім вхідним без відповіді менеджера ≥ 1 хв."""
+    silent_sec = MANAGER_SILENT_SEC if silent_sec is None else silent_sec
     cutoff = int(time.time()) - ASSIST_LOOKBACK_SEC
     with db.conn() as c:
         rows = c.execute(
