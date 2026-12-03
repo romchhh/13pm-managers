@@ -1,6 +1,7 @@
-"""Бот-асистент менеджера: нічні базові відповіді, підхоплення тиші, follow-up 30 хв."""
+"""Бот-асистент: тиша менеджера → mode=bot, подяка за дані НП, follow-up 30 хв."""
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import time
@@ -16,10 +17,12 @@ MANAGER_SILENT_SEC = 60
 CLIENT_SILENT_FOLLOWUP_SEC = 30 * 60
 FOLLOWUP_COOLDOWN_SEC = 10 * 3600
 ASSIST_LOOKBACK_SEC = 36 * 3600
+ASSIST_POLL_SEC = 15  # бекап-цикл (основний таймер — точний sleep)
 
 _PHONE = re.compile(r"(?:\+?380|80|0)\d{9}\b|\b\d{10,12}\b")
 _NP = re.compile(
-    r"відділен|отделен|нов(а|ої|ую)?\s*пошт|н\.?\s*п\.?|пошта|отд\.|warehouse|np\b",
+    r"відділен|отделен|нов(а|ої|ую)?\s*пошт|н\.?\s*п\.?|пошта|отд\.|warehouse|np\b|"
+    r"№\s*\d{1,4}\b|отделение",
     re.I,
 )
 _CITY = re.compile(
@@ -28,11 +31,16 @@ _CITY = re.compile(
     re.I,
 )
 _NUMBERED = re.compile(r"(?:^|\n)\s*[1-4][.)]\s*\S", re.M)
-_SAFE_NIGHT = re.compile(
-    r"зріст|ваг\w*|розмір|замов|оформ|відділен|телефон|піб|нов(а|ої)\s*пошт|"
-    r"цін[ауи]|скільки|є\s+в\s+наявност|доставк",
-    re.I,
+_FIO = re.compile(
+    r"\b[А-ЯІЇЄҐA-Z][а-яіїєґa-z'’-]{1,30}\s+[А-ЯІЇЄҐA-Z][а-яіїєґa-z'’-]{1,30}"
+    r"(?:\s+[А-ЯІЇЄҐA-Z][а-яіїєґa-z'’-]{1,30})?\b"
 )
+
+# Точний таймер на чат + захист від подвійної відповіді
+_due_at: dict[int, float] = {}
+_tasks: dict[int, asyncio.Task] = {}
+_inflight: set[int] = set()
+_assisted_mid: dict[int, str] = {}  # conv_id → mid останнього inbound, на який вже відповіли
 
 
 def is_night(moment=None) -> bool:
@@ -58,16 +66,19 @@ def _recently_asked_delivery(history: list[dict] | None) -> bool:
 def looks_like_order_details(text: str, history: list[dict] | None = None) -> bool:
     """Клієнт скинув дані для відправки: ПІБ / телефон / місто / відділення."""
     t = (text or "").strip()
-    if not t or len(t) < 8:
+    if not t or len(t) < 6:
         return False
     phone = bool(_PHONE.search(t)) or len(shop.normalize_phone(t)) >= 10
     np_hit = bool(_NP.search(t))
     city_hit = bool(_CITY.search(t))
     numbered = len(_NUMBERED.findall(t)) >= 2
+    fio = bool(_FIO.search(t))
     # Повний блок даних
-    if phone and (np_hit or city_hit or numbered):
+    if phone and (np_hit or city_hit or numbered or fio):
         return True
     if numbered and (phone or np_hit or city_hit):
+        return True
+    if fio and phone and len(t) >= 20:
         return True
     # Відповідь лише відділенням після запиту менеджера/бота
     if (np_hit or city_hit) and re.search(r"\d", t) and (
@@ -78,7 +89,7 @@ def looks_like_order_details(text: str, history: list[dict] | None = None) -> bo
 
 
 def order_thanks_text() -> str:
-    return (
+    return style.PHRASES.get("order_thanks") or (
         "Дякуємо за ваше замовлення ✅\n"
         "Вже готуємо до відправки.\n"
         "Номер накладної надішлемо, щойно зʼявиться — також продублюємо сюди 📦"
@@ -110,38 +121,105 @@ def _last_operator_out(messages: list[dict]) -> dict | None:
     return None
 
 
-def should_assist_now(conv: dict, text: str, history: list[dict] | None = None) -> bool:
-    """Чи бот має відповісти прямо зараз (навіть якщо mode=human).
-
-    Дані замовлення / заміри — одразу. Інше в human — після MANAGER_SILENT_SEC (фон-цикл).
-    """
-    history = history if history is not None else db.list_messages(conv["id"], limit=30)
-    text = (text or "").strip()
-    if not text:
-        return False
-
-    # База: дані замовлення / заміри — завжди можна відповісти (і вночі теж)
-    if looks_like_order_details(text, history):
-        return True
-    if sizing.parse_measurements(text).get("complete"):
-        return True
-
-    mode = (conv.get("mode") or "bot")
-    if mode == "bot":
-        return True
-
-    last_in = _last_in(history)
-    last_op = _last_operator_out(history)
-    # Нове повідомлення клієнта без відповіді менеджера ≥ 1 хв
-    if last_in and (not last_op or int(last_in.get("created_at") or 0) > int(last_op.get("created_at") or 0)):
-        age = time.time() - int(last_in.get("created_at") or time.time())
-        if age >= MANAGER_SILENT_SEC:
+def _bot_replied_after(history: list[dict], in_ts: int) -> bool:
+    for m in history:
+        if (
+            m.get("direction") == "out"
+            and (m.get("sender") or "") == "bot"
+            and int(m.get("created_at") or 0) >= in_ts
+        ):
             return True
     return False
 
 
+def _inbound_preview(msg: dict | None) -> str:
+    if not msg:
+        return ""
+    text = (msg.get("text") or "").strip()
+    if text:
+        return text
+    atts = msg.get("attachments") or []
+    if atts:
+        return "клієнт надіслав фото/вкладення"
+    return ""
+
+
+def unanswered_client_text(history: list[dict], *, max_msgs: int = 4) -> str:
+    """Склеює останні вхідні без відповіді менеджера/бота — контекст для takeover."""
+    last_op = _last_operator_out(history)
+    op_ts = int(last_op.get("created_at") or 0) if last_op else 0
+    # також не брати повідомлення, на які бот уже відповів
+    last_bot_ts = 0
+    for m in reversed(history):
+        if m.get("direction") == "out" and (m.get("sender") or "") == "bot":
+            last_bot_ts = int(m.get("created_at") or 0)
+            break
+    floor = max(op_ts, last_bot_ts)
+    chunk: list[str] = []
+    for m in reversed(history):
+        if m.get("direction") != "in":
+            continue
+        if int(m.get("created_at") or 0) <= floor:
+            break
+        preview = _inbound_preview(m)
+        if preview:
+            chunk.append(preview)
+        if len(chunk) >= max_msgs:
+            break
+    if not chunk:
+        return _inbound_preview(_last_in(history))
+    chunk.reverse()
+    # унікальні підряд
+    merged: list[str] = []
+    for t in chunk:
+        if not merged or merged[-1] != t:
+            merged.append(t)
+    return "\n".join(merged)[:1200]
+
+
+def manager_still_silent(history: list[dict]) -> tuple[bool, dict | None]:
+    """Чи є невідповідене вхідне від клієнта."""
+    last_in = _last_in(history)
+    if not last_in:
+        return False, None
+    in_ts = int(last_in.get("created_at") or 0)
+    last_op = _last_operator_out(history)
+    if last_op and int(last_op.get("created_at") or 0) >= in_ts:
+        return False, last_in
+    if _bot_replied_after(history, in_ts):
+        return False, last_in
+    return True, last_in
+
+
+def should_assist_now(conv: dict, text: str, history: list[dict] | None = None) -> bool:
+    """Чи бот має відповісти прямо зараз (навіть якщо mode=human).
+
+    Дані замовлення / заміри — одразу. Інше в human — після MANAGER_SILENT_SEC.
+    """
+    history = history if history is not None else db.list_messages(conv["id"], limit=30)
+    text = (text or "").strip()
+    atts_only = (not text) and bool(_last_in(history) and (_last_in(history) or {}).get("attachments"))
+
+    # База: дані замовлення / заміри — завжди можна відповісти (і вночі теж)
+    if text and looks_like_order_details(text, history):
+        return True
+    if text and sizing.parse_measurements(text).get("complete"):
+        return True
+
+    mode = (conv.get("mode") or "bot")
+    if mode == "bot":
+        return bool(text) or atts_only
+
+    silent, last_in = manager_still_silent(history)
+    if not silent or not last_in:
+        return False
+    age = time.time() - int(last_in.get("created_at") or time.time())
+    return age >= MANAGER_SILENT_SEC
+
+
 def takeover_to_bot(conv_id: int) -> dict:
     """Перемикає чат у режим бота після тиші менеджера."""
+    cancel_timer(conv_id)
     db.set_mode(conv_id, "bot")
     return db.get_conversation(conv_id) or {"id": conv_id, "mode": "bot"}
 
@@ -161,7 +239,6 @@ def try_order_details_reply(conv: dict, text: str, history: list[dict] | None = 
     phone = shop.normalize_phone(text)
     if phone:
         draft["phone"] = phone
-    # грубий запис сирого тексту в коментар
     draft["delivery_raw"] = (text or "")[:500]
     draft["order_thanks_sent"] = True
     draft["order_thanks_at"] = int(time.time())
@@ -170,6 +247,9 @@ def try_order_details_reply(conv: dict, text: str, history: list[dict] | None = 
 
 
 def needs_client_followup(conv: dict, history: list[dict] | None = None) -> bool:
+    # Follow-up лише коли чат веде бот — не турбуємо human-діалог
+    if (conv.get("mode") or "bot") != "bot":
+        return False
     history = history if history is not None else db.list_messages(conv["id"], limit=40)
     last_out = _last_out(history)
     last_in = _last_in(history)
@@ -180,19 +260,19 @@ def needs_client_followup(conv: dict, history: list[dict] | None = None) -> bool
         return False
     if time.time() - out_ts > ASSIST_LOOKBACK_SEC:
         return False
-    # Клієнт уже відповів після останнього out
     if last_in and int(last_in.get("created_at") or 0) > out_ts:
         return False
     draft = db.get_draft(conv["id"])
     last_fu = int(draft.get("followup_sent_at") or 0)
     if last_fu and time.time() - last_fu < FOLLOWUP_COOLDOWN_SEC:
         return False
-    # Не пінгувати після «дякуємо за замовлення» / ТТН
     out_text = (last_out.get("text") or "").lower()
     if "дякуємо за ваше замовлення" in out_text or "накладної" in out_text:
         return False
     if draft.get("order_thanks_sent") and not draft.get("payment_url"):
-        # вже подякували — follow-up не потрібен
+        return False
+    # Не пінгувати одразу після ескалації / «менеджер звʼяжеться»
+    if "менеджер" in out_text and ("звʼяже" in out_text or "зв'яже" in out_text or "передав" in out_text):
         return False
     return True
 
@@ -209,8 +289,97 @@ def followup_text() -> str:
     )
 
 
+def cancel_timer(conv_id: int) -> None:
+    _due_at.pop(conv_id, None)
+    task = _tasks.pop(conv_id, None)
+    if task and not task.done():
+        task.cancel()
+
+
+def claim(conv_id: int) -> bool:
+    if conv_id in _inflight:
+        return False
+    _inflight.add(conv_id)
+    return True
+
+
+def release(conv_id: int) -> None:
+    _inflight.discard(conv_id)
+
+
+def mark_assisted(conv_id: int, inbound_mid: str | None) -> None:
+    if inbound_mid:
+        _assisted_mid[conv_id] = inbound_mid
+
+
+def already_assisted(conv_id: int, inbound_mid: str | None) -> bool:
+    if not inbound_mid:
+        return False
+    return _assisted_mid.get(conv_id) == inbound_mid
+
+
+def evaluate_takeover(conv_id: int) -> dict[str, Any] | None:
+    """Перевірка перед takeover: mode=human, тиша ≥1хв, є текст/вкладення."""
+    conv = db.get_conversation(conv_id)
+    if not conv or (conv.get("mode") or "bot") != "human":
+        return None
+    history = db.list_messages(conv_id, limit=30)
+    silent, last_in = manager_still_silent(history)
+    if not silent or not last_in:
+        return None
+    in_ts = int(last_in.get("created_at") or 0)
+    if time.time() - in_ts < MANAGER_SILENT_SEC:
+        return None
+    mid = last_in.get("mid")
+    if already_assisted(conv_id, mid):
+        return None
+    text = unanswered_client_text(history)
+    if not text:
+        return None
+    return {
+        "conv": conv,
+        "text": text,
+        "inbound_ts": in_ts,
+        "inbound_mid": mid,
+    }
+
+
+def schedule_human_assist(conv_id: int, runner) -> None:
+    """Ставить/зсуває точний таймер на MANAGER_SILENT_SEC після inbound у human."""
+    due = time.time() + MANAGER_SILENT_SEC
+    _due_at[conv_id] = due
+    old = _tasks.get(conv_id)
+    if old and not old.done():
+        old.cancel()
+
+    async def _wait():
+        try:
+            while True:
+                target = _due_at.get(conv_id)
+                if target is None:
+                    return
+                delay = target - time.time()
+                if delay > 0:
+                    await asyncio.sleep(delay + 0.3)
+                    continue
+                hit = evaluate_takeover(conv_id)
+                if not hit:
+                    _due_at.pop(conv_id, None)
+                    return
+                await runner(hit)
+                return
+        except asyncio.CancelledError:
+            return
+        except Exception:
+            log.exception("delayed assist conv=%s", conv_id)
+        finally:
+            _tasks.pop(conv_id, None)
+
+    _tasks[conv_id] = asyncio.create_task(_wait())
+
+
 def list_assist_candidates(silent_sec: int | None = None) -> list[dict[str, Any]]:
-    """Human-чати з останнім вхідним без відповіді менеджера ≥ 1 хв."""
+    """Бекап: human-чати з тишею ≥1 хв (якщо точний таймер пропустив / рестарт)."""
     silent_sec = MANAGER_SILENT_SEC if silent_sec is None else silent_sec
     cutoff = int(time.time()) - ASSIST_LOOKBACK_SEC
     with db.conn() as c:
@@ -223,32 +392,28 @@ def list_assist_candidates(silent_sec: int | None = None) -> list[dict[str, Any]
     now = time.time()
     for row in rows:
         conv = dict(row)
-        history = db.list_messages(conv["id"], limit=20)
-        last_in = _last_in(history)
-        if not last_in:
+        cid = conv["id"]
+        if cid in _inflight:
             continue
-        last_op = _last_operator_out(history)
+        history = db.list_messages(cid, limit=20)
+        silent, last_in = manager_still_silent(history)
+        if not silent or not last_in:
+            continue
         in_ts = int(last_in.get("created_at") or 0)
-        if last_op and int(last_op.get("created_at") or 0) >= in_ts:
-            continue  # менеджер уже відповів
         if now - in_ts < silent_sec:
             continue
-        text = (last_in.get("text") or "").strip()
+        mid = last_in.get("mid")
+        if already_assisted(cid, mid):
+            continue
+        text = unanswered_client_text(history)
         if not text:
             continue
-        # не крутити одне й те саме: якщо бот уже відповідав після цього inbound
-        bot_after = False
-        for m in history:
-            if (
-                m.get("direction") == "out"
-                and (m.get("sender") or "") == "bot"
-                and int(m.get("created_at") or 0) >= in_ts
-            ):
-                bot_after = True
-                break
-        if bot_after:
-            continue
-        out.append({"conv": conv, "text": text, "inbound_ts": in_ts})
+        out.append({
+            "conv": conv,
+            "text": text,
+            "inbound_ts": in_ts,
+            "inbound_mid": mid,
+        })
     return out
 
 
@@ -256,7 +421,7 @@ def list_followup_candidates() -> list[dict[str, Any]]:
     cutoff = int(time.time()) - ASSIST_LOOKBACK_SEC
     with db.conn() as c:
         rows = c.execute(
-            "SELECT * FROM conversations WHERE last_message_at>=? "
+            "SELECT * FROM conversations WHERE last_message_at>=? AND mode='bot' "
             "ORDER BY last_message_at DESC LIMIT 100",
             (cutoff,),
         ).fetchall()

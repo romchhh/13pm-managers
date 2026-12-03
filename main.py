@@ -161,7 +161,7 @@ async def lifespan(_: FastAPI):
             await asyncio.sleep(wait)
 
     async def _assist_loop():
-        """Підхоплює тишу менеджера і follow-up клієнту через ~30 хв."""
+        """Бекап тиші менеджера + follow-up клієнту через ~30 хв."""
         await asyncio.sleep(20)
         while True:
             try:
@@ -171,19 +171,7 @@ async def lifespan(_: FastAPI):
                     from app.agent import _send_customer_message
 
                     for hit in assist.list_assist_candidates():
-                        conv = hit["conv"]
-                        text = hit["text"]
-                        try:
-                            conv = assist.takeover_to_bot(conv["id"])
-                            hub.publish({
-                                "type": "conversation",
-                                "conversation_id": conv["id"],
-                                "mode": "bot",
-                            })
-                            log.info("Assist 1хв → mode=bot + reply conv=%s", conv.get("id"))
-                            await auto_reply(conv, text, settings)
-                        except Exception:
-                            log.exception("assist loop conv=%s", conv.get("id"))
+                        await run_silence_takeover(hit)
 
                     for hit in assist.list_followup_candidates():
                         conv = hit["conv"]
@@ -200,7 +188,8 @@ async def lifespan(_: FastAPI):
                             log.exception("followup conv=%s", conv.get("id"))
             except Exception:
                 log.exception("assist loop")
-            await asyncio.sleep(60)
+            from app import assist as assist_mod
+            await asyncio.sleep(assist_mod.ASSIST_POLL_SEC)
 
     boot_task = asyncio.create_task(_bootstrap())
     sync_task = asyncio.create_task(_sync_loop())
@@ -357,6 +346,36 @@ async def _handle_mono_webhook(payload: dict) -> None:
         log.exception("Mono webhook handler")
 
 
+async def run_silence_takeover(hit: dict) -> None:
+    """Human мовчить ≥1 хв → mode=bot + відповідь (таймер або бекап-цикл)."""
+    from app import assist
+
+    conv = hit["conv"]
+    cid = conv["id"]
+    if not assist.claim(cid):
+        return
+    try:
+        again = assist.evaluate_takeover(cid)
+        if not again:
+            return
+        settings = db.get_settings()
+        if not settings.get("auto_reply_enabled", True):
+            return
+        conv = assist.takeover_to_bot(cid)
+        assist.mark_assisted(cid, again.get("inbound_mid"))
+        hub.publish({
+            "type": "conversation",
+            "conversation_id": conv["id"],
+            "mode": "bot",
+        })
+        log.info("Assist 1хв → mode=bot + reply conv=%s", conv.get("id"))
+        await auto_reply(conv, again["text"], settings)
+    except Exception:
+        log.exception("silence takeover conv=%s", cid)
+    finally:
+        assist.release(cid)
+
+
 async def handle_event(ev: dict) -> None:
     try:
         et = ev.get("type") or "message"
@@ -417,16 +436,18 @@ async def handle_event(ev: dict) -> None:
                 automation.is_size_icebreaker(inbound_text) or looks_like_measures
             )
             if resume_bot:
+                assist.cancel_timer(fresh["id"])
                 db.set_mode(fresh["id"], "bot")
                 fresh = db.get_conversation(fresh["id"]) or fresh
                 log.info("Повернули mode=bot після рекламного FAQ conv=%s", fresh["id"])
             else:
                 db.flag_needs_human(fresh["id"])
                 hub.publish({"type": "conversation", "conversation_id": fresh["id"]})
-                # Менеджер мовчить / ніч / дані замовлення — бот все одно допомагає
+                # Дані замовлення / заміри — одразу; інакше точний таймер 1 хв
                 assist_ok = assist.should_assist_now(fresh, inbound_text, recent)
                 if assist_ok:
                     fresh = assist.takeover_to_bot(fresh["id"])
+                    assist.mark_assisted(fresh["id"], ev.get("mid"))
                     hub.publish({
                         "type": "conversation",
                         "conversation_id": fresh["id"],
@@ -434,11 +455,20 @@ async def handle_event(ev: dict) -> None:
                     })
                     log.info("Assist → mode=bot + reply conv=%s", fresh["id"])
                 else:
-                    log.info("Авто відповідь пропущена: mode=%s conv=%s (чекаємо 1 хв)", fresh.get("mode"), fresh.get("id"))
+                    assist.schedule_human_assist(fresh["id"], run_silence_takeover)
+                    log.info(
+                        "Авто відповідь відкладена: mode=%s conv=%s (таймер %sс)",
+                        fresh.get("mode"), fresh.get("id"), assist.MANAGER_SILENT_SEC,
+                    )
+        else:
+            assist.cancel_timer(fresh["id"])
+        reply_text = inbound_text
+        if not reply_text and (fresh.get("mode") == "bot" or assist_ok) and ev.get("attachments"):
+            reply_text = "клієнт надіслав фото/вкладення"
         if not settings["auto_reply_enabled"]:
             log.info("Авто відповідь вимкнена в налаштуваннях")
-        elif inbound_text and (fresh.get("mode") == "bot" or assist_ok):
-            await auto_reply(fresh, inbound_text, settings)
+        elif reply_text and (fresh.get("mode") == "bot" or assist_ok):
+            await auto_reply(fresh, reply_text, settings)
     except Exception:
         log.exception("Помилка обробки події %s", ev)
 
@@ -455,7 +485,7 @@ async def handle_receipt(ev: dict) -> None:
 
 async def handle_echo(ev: dict) -> None:
     """Повідомлення від імені сторінки (Page Inbox або авто-FAQ/icebreaker з реклами)."""
-    from app import automation
+    from app import assist, automation
 
     conv, _ = db.upsert_conversation(ev["channel"], ev["customer_id"])
     if ev.get("mid") and db.attach_echo(conv["id"], ev["mid"], ev.get("text") or ""):
@@ -473,10 +503,12 @@ async def handle_echo(ev: dict) -> None:
             if (db.get_conversation(conv["id"]) or {}).get("mode") != "bot":
                 db.set_mode(conv["id"], "bot")
             log.info("Echo авто-FAQ/icebreaker — mode=bot conv=%s", conv["id"])
-        elif not db.has_recent_outbound(conv["id"]):
-            # Реальна відповідь з рідного інбоксу Meta → ручний режим
+        else:
+            # Реальна відповідь з Meta Inbox (власні bot/operator mid уже відсічені attach_echo)
+            assist.cancel_timer(conv["id"])
             db.set_mode(conv["id"], "human")
             db.clear_needs_human(conv["id"])
+            log.info("Echo менеджера → mode=human conv=%s", conv["id"])
         hub.publish({"type": "message", "conversation_id": conv["id"]})
 
 
@@ -663,12 +695,15 @@ class SendBody(BaseModel):
 
 @app.post("/api/conversations/{cid}/messages")
 async def send_message(cid: int, body: SendBody, background: BackgroundTasks, _: None = Depends(require_auth)):
+    from app import assist
+
     text = body.text.strip()
     if not text:
         raise HTTPException(400, "Порожнє повідомлення")
     conv = db.get_conversation(cid)
     if not conv:
         raise HTTPException(404, "Розмову не знайдено")
+    assist.cancel_timer(cid)
     db.set_mode(cid, "human")
     db.clear_needs_human(cid)
     msg = queue_outbound(background, conv, text, "operator")
@@ -683,9 +718,12 @@ async def send_message_upload(
     text: str = Form(""),
     file: UploadFile = File(...),
 ):
+    from app import assist
+
     conv = db.get_conversation(cid)
     if not conv:
         raise HTTPException(404, "Розмову не знайдено")
+    assist.cancel_timer(cid)
     db.set_mode(cid, "human")
     db.clear_needs_human(cid)
 
@@ -745,10 +783,14 @@ class ModeBody(BaseModel):
 
 @app.post("/api/conversations/{cid}/mode")
 async def change_mode(cid: int, body: ModeBody, _: None = Depends(require_auth)):
+    from app import assist
+
     if body.mode not in ("bot", "human"):
         raise HTTPException(400, "mode має бути bot або human")
     if not db.get_conversation(cid):
         raise HTTPException(404, "Розмову не знайдено")
+    # Ручне перемикання скасовує відкладений takeover
+    assist.cancel_timer(cid)
     db.set_mode(cid, body.mode)
     hub.publish({"type": "conversation", "conversation_id": cid})
     return api_conv(db.get_conversation(cid))
