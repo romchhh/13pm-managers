@@ -160,11 +160,49 @@ async def lifespan(_: FastAPI):
                 wait = 3600
             await asyncio.sleep(wait)
 
+    async def _assist_loop():
+        """Підхоплює тишу менеджера і follow-up клієнту через ~30 хв."""
+        await asyncio.sleep(20)
+        while True:
+            try:
+                settings = db.get_settings()
+                if settings.get("auto_reply_enabled", True):
+                    from app import assist
+                    from app.agent import _send_customer_message
+
+                    for hit in assist.list_assist_candidates():
+                        conv = hit["conv"]
+                        text = hit["text"]
+                        try:
+                            log.info("Assist loop → conv=%s", conv.get("id"))
+                            await auto_reply(conv, text, settings)
+                        except Exception:
+                            log.exception("assist loop conv=%s", conv.get("id"))
+
+                    for hit in assist.list_followup_candidates():
+                        conv = hit["conv"]
+                        try:
+                            await _send_customer_message(conv, assist.followup_text())
+                            assist.mark_followup_sent(conv["id"])
+                            hub.publish({
+                                "type": "message",
+                                "direction": "out",
+                                "conversation_id": conv["id"],
+                            })
+                            log.info("Follow-up 30хв → conv=%s", conv.get("id"))
+                        except Exception:
+                            log.exception("followup conv=%s", conv.get("id"))
+            except Exception:
+                log.exception("assist loop")
+            await asyncio.sleep(60)
+
     boot_task = asyncio.create_task(_bootstrap())
     sync_task = asyncio.create_task(_sync_loop())
     catalog_task = asyncio.create_task(_catalog_loop())
+    assist_task = asyncio.create_task(_assist_loop())
     yield
     boot_task.cancel()
+    assist_task.cancel()
     sync_task.cancel()
     catalog_task.cancel()
     await meta.close()
@@ -351,10 +389,12 @@ async def handle_event(ev: dict) -> None:
         settings = db.get_settings()
         fresh = db.get_conversation(conv["id"]) or conv
         inbound_text = (ev.get("text") or "").strip()
+        from app import assist, automation
+        from app import sizing as sizing_mod
+
+        assist_ok = False
         if fresh.get("mode") != "bot":
             # Чати, які авто-FAQ з реклами помилково кинув у human — повертаємо бота.
-            from app import automation
-            from app import sizing as sizing_mod
             recent = db.list_messages(fresh["id"], limit=10)
             page_faq = any(
                 m.get("direction") == "out"
@@ -377,10 +417,15 @@ async def handle_event(ev: dict) -> None:
             else:
                 db.flag_needs_human(fresh["id"])
                 hub.publish({"type": "conversation", "conversation_id": fresh["id"]})
-                log.info("Авто відповідь пропущена: mode=%s conv=%s", fresh.get("mode"), fresh.get("id"))
-        if fresh.get("mode") == "bot" and not settings["auto_reply_enabled"]:
+                # Менеджер мовчить / ніч / дані замовлення — бот все одно допомагає
+                assist_ok = assist.should_assist_now(fresh, inbound_text, recent)
+                if assist_ok:
+                    log.info("Assist reply у mode=human conv=%s", fresh["id"])
+                else:
+                    log.info("Авто відповідь пропущена: mode=%s conv=%s", fresh.get("mode"), fresh.get("id"))
+        if not settings["auto_reply_enabled"]:
             log.info("Авто відповідь вимкнена в налаштуваннях")
-        elif fresh.get("mode") == "bot" and inbound_text:
+        elif inbound_text and (fresh.get("mode") == "bot" or assist_ok):
             await auto_reply(fresh, inbound_text, settings)
     except Exception:
         log.exception("Помилка обробки події %s", ev)

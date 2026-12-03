@@ -139,6 +139,7 @@ SYSTEM = """Тебе звати {name}. Ти менеджер {shop} ({site}) в
 - suggest_size — коли є нові заміри. Літеру сам не вигадуй. check_stock по обраній моделі; find_products_by_size якщо моделі ще немає.
 - can_order=false — не обіцяй. Перед save_draft завжди check_stock. Розміри — списком, не «від S до XL».
 - Замовлення: товар + розмір (з fit_size якщо є) → save_draft → ПІБ/телефон/місто/відділення → Так/Змінити → кнопки PAY_FULL / PAY_COD → create_payment лише після вибору.
+- Якщо клієнт уже надіслав ПІБ/телефон/місто/відділення НП — одразу подякуй і скажи що готуєте до відправки (навіть вночі). Не мовчи.
 - handoff_human: просять людину, опт, скарга, брак, повернення, розмір >4XL, нестандартна посадка. Не через збій оплати.
 - Не по темі магазину не розгортай.
 Доставка, оплата, повернення, опт, графік і контакти — лише з контексту бази.
@@ -1240,6 +1241,20 @@ def _bot_asked_measurements(history: list[dict]) -> bool:
 
 
 async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | None = None) -> str | None:
+    from . import assist
+
+    # Дані для відправки (ПІБ/телефон/місто/відділення) — база, і вночі теж.
+    order_hit = assist.try_order_details_reply(conv, text, history)
+    if order_hit and order_hit.get("send"):
+        await _send_customer_message(conv, order_hit["send"])
+        return {"handled": True}
+    if order_hit and order_hit.get("already"):
+        await _send_customer_message(
+            conv,
+            "Так, дані отримали ✅ Якщо щось змінилось по відділенню — просто напишіть.",
+        )
+        return {"handled": True}
+
     reason = handoff.detect(text)
     if reason:
         await _escalate(conv, reason)
