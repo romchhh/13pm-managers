@@ -1056,19 +1056,23 @@ async def connection_page():
 
 @app.get("/privacy", response_class=HTMLResponse)
 async def privacy():
-    """Мінімальна сторінка політики конфіденційності (Meta вимагає URL для Live-режиму застосунку).
-    Обовʼязково адаптуй текст під свій бізнес."""
-    name = html.escape(cfg.business_name)
-    email = html.escape(cfg.contact_email or "—")
-    return f"""<!doctype html><html lang="uk"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Політика конфіденційності — {name}</title>
-<body style="font-family:system-ui,sans-serif;max-width:720px;margin:40px auto;padding:0 16px;line-height:1.6">
-<h1>Політика конфіденційності</h1>
-<p>{name} обробляє повідомлення, які ви надсилаєте на наші сторінки у Facebook та Instagram, виключно для того,
-щоб відповісти на ваш запит. Ми зберігаємо текст листування та ваш ідентифікатор у відповідному месенджері.</p>
-<p>Ми не продаємо та не передаємо ці дані третім особам, окрім випадків, передбачених законом.</p>
-<p>Щоб отримати або видалити свої дані, напишіть нам: {email}.</p>
-</body></html>"""
+    """URL політики конфіденційності для Meta App settings."""
+    from app import legal
+    return legal.privacy_html()
+
+
+@app.get("/terms", response_class=HTMLResponse)
+async def terms():
+    """URL користувацької угоди для Meta App settings."""
+    from app import legal
+    return legal.terms_html()
+
+
+@app.get("/data-deletion", response_class=HTMLResponse)
+async def data_deletion():
+    """URL інструкцій видалення даних користувача (Meta App settings)."""
+    from app import legal
+    return legal.data_deletion_html()
 
 
 if __name__ == "__main__":
