@@ -177,6 +177,7 @@ def find_products_by_size(size: str, query: str | None = None, limit: int = 12) 
                 "price": p.get("price"),
                 "size": ns,
                 "available_units": avail,
+                "verified": False,
             })
             break
     matches.sort(key=lambda x: (-x["available_units"], x.get("name") or ""))
@@ -186,8 +187,48 @@ def find_products_by_size(size: str, query: str | None = None, limit: int = 12) 
         "query": q or None,
         "count": len(matches),
         "products": matches[:limit],
-        "say": "Переліч клієнту тільки ці товари. Не додавай інших без нового пошуку.",
+        "say": (
+            "Це кеш каталогу (verified=false). Перед фразою «є в наявності» виклич check_stock "
+            "по кожній моделі, яку обіцяєш. Переліч клієнту тільки ці товари."
+        ),
     }
+
+
+async def verify_products_in_size(rows: list[dict], size: str, limit: int = 3) -> list[dict]:
+    """Жива перевірка наявності для списку з find_products_by_size."""
+    ns = normalize_size(size)
+    out: list[dict] = []
+    for row in rows or []:
+        if len(out) >= limit:
+            break
+        pid = row.get("product_id")
+        if not pid or not ns:
+            continue
+        try:
+            stock = await check_stock(int(pid), ns, 1)
+        except Exception:
+            stock = {}
+        if not stock.get("can_order"):
+            continue
+        item = dict(row)
+        item["available_units"] = stock.get("available_units", row.get("available_units"))
+        item["verified"] = bool(stock.get("verified"))
+        item["price"] = row.get("price") or stock.get("price")
+        out.append(item)
+    return out
+
+
+def complementary_products(product_name: str, size: str | None = None, limit: int = 2) -> list[dict]:
+    """Крос-селл: штани↔куртка під розмір клієнта (кеш каталогу)."""
+    from . import retail
+
+    q = retail.complementary_query(product_name or "")
+    if not q:
+        return []
+    if size:
+        found = find_products_by_size(size, q, limit=limit)
+        return found.get("products") or []
+    return (resolve_products(q, limit=limit).get("products") or [])[:limit]
 
 
 def resolve_products(query: str, limit: int = 6) -> dict:
@@ -320,6 +361,18 @@ def message_hints(text: str, draft: dict | None = None) -> str | None:
                 "Не пиши «немає інформації», якщо resolve_products щось знайшов."
             )
             break
+    if re.search(r"різниц|чим\s+відріз|порівня|що\s+краще|wolf.*bravo|bravo.*wolf", t):
+        hints.append(
+            "Порівняння моделей: resolve_products по кожній назві, 1–2 відмінності, ціни, "
+            "check_stock на fit_size якщо є, одне питання яку беремо. Без портянки."
+        )
+    if draft.get("items") and not draft.get("cross_sell_offered") and re.search(
+        r"беру|оформ|замов|так\b|ок\b", t
+    ):
+        hints.append(
+            "Після підтвердження основного товару можна одним реченням запропонувати комплект "
+            "(штани↔куртка), без тиску. Познач у відповіді мʼяко."
+        )
     if not hints:
         return None
     hints.append("Не супереч попередній відповіді в чаті без свіжого check_stock.")

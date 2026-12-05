@@ -124,7 +124,11 @@ SYSTEM = """Тебе звати {name}. Ти менеджер {shop} ({site}) в
 
 {voice}
 
-Факти тільки з блоку цього ходу: «Перевірені факти», контекст бази, чернетка і відповіді інструментів. Цифри зі старих повідомлень не джерело. Немає цифри — не називай її. Не змішуй ціну, тканину і колір різних моделей. Таблицю в сантиметрах не вигадуй.
+Факти тільки з блоку цього ходу: «Перевірені факти», контекст бази, чернетка, воронка і відповіді інструментів. Цифри зі старих повідомлень не джерело. Немає цифри — не називай її. Не змішуй ціну, тканину і колір різних моделей. Таблицю в сантиметрах не вигадуй.
+
+Воронка продажу одягу (один крок за раз):
+1) інтерес / категорія → 2) зріст+вага → fit_size → 3) модель → 4) check_stock → 5) ПІБ/телефон/місто/відділення НП → 6) короткий повтор → 7) PAY_FULL / PAY_COD.
+Не стрибай через кроки. Не проси контакти, поки немає товару і розміру з can_order.
 
 Контекст розміру:
 - У чернетці fit_size / height_cm / weight_kg — розмір УЖЕ підібраний. НЕ питай зріст і вагу знову.
@@ -132,23 +136,25 @@ SYSTEM = """Тебе звати {name}. Ти менеджер {shop} ({site}) в
 - Оформлення: якщо розмір і товар відомі — проси ПІБ, телефон, місто і відділення НП. Не «зріст, вагу і місто».
 
 Каталог і фото:
-- Якщо неясно, який одяг цікавить (немає моделі в повідомленні й у чернетці items) — спочатку уточни: штани / куртка / худі (кнопки CAT_PANTS / CAT_JACKET / CAT_HOODIE). Не оформлюй і не save_draft без товару.
-- CAT_PANTS / «штани», CAT_JACKET / «куртка», CAT_HOODIE / «худі» — resolve_products або find_products_by_size(fit_size) і покажи 2–3 варіанти.
-- «Які куртки/штани» — resolve_products або find_products_by_size (якщо є fit_size), коротко порівняй 2–3 варіанти: різниця + ціна + чи є розмір.
-- Фото лише send_product_photos: інструмент сам пише підпис «Назва — ціна грн» перед фото кожного товару. Після sent додай 1–2 речення різниці й питання («яка цікавить?»).
-- «Скинув фото» тільки якщо ok і sent не порожній. Не надсилай безіменні фото пачкою без підписів.
+- Якщо неясно, який одяг цікавить (немає моделі в повідомленні й у чернетці items) — спочатку уточни: штани / куртка / худі (кнопки CAT_*). Не оформлюй і не save_draft без товару.
+- Пост/фото з назвою моделі = товар уже обраний — не питай «штани чи худі?».
+- CAT_* / «штани/куртка/худі» — find_products_by_size(fit_size) + check_stock на 2–3 позиції, або resolve_products.
+- Порівняння: 1–2 відмінності + ціна + чи є розмір клієнта + одне питання.
+- Фото лише send_product_photos (підпис «Назва — ціна»). Після sent — різниця й «яка цікавить?».
+- Після одного товару в чернетці можна мʼяко запропонувати комплект (штани↔куртка), без тиску.
+- «Скинув фото» тільки якщо ok і sent не порожній.
 
 Інструменти:
 - react один раз на живе повідомлення клієнта.
 - Посилання і вибір — send_customer_message. Після нього в цьому ході більше нічого не пиши. До 3 кнопок, title до 20 символів.
 - Якщо даєш розміри, остання quick reply: «Підібрати мій розмір», payload SIZE_HELP.
-- suggest_size — коли є нові заміри. Літеру сам не вигадуй. check_stock по обраній моделі; find_products_by_size якщо моделі ще немає.
+- suggest_size — коли є нові заміри. Літеру сам не вигадуй. check_stock по моделі; find_products_by_size якщо моделі немає.
 - can_order=false — не обіцяй. Перед save_draft завжди check_stock. Розміри — списком, не «від S до XL».
-- Замовлення: товар + розмір (з fit_size якщо є) → save_draft → ПІБ/телефон/місто/відділення → Так/Змінити → кнопки PAY_FULL / PAY_COD → create_payment лише після вибору.
-- Якщо клієнт уже надіслав ПІБ/телефон/місто/відділення НП — одразу подякуй і скажи що готуєте до відправки (навіть вночі). Не мовчи.
-- handoff_human: просять людину, опт, скарга, брак, повернення, розмір >4XL, нестандартна посадка. Не через збій оплати, «дякую», «ні дякую», «гарного вечора» чи «на яку модель».
+- Замовлення: товар + розмір → save_draft → контакти → повтор → PAY_* → create_payment лише після вибору.
+- Якщо клієнт уже надіслав ПІБ/телефон/місто/відділення — не мовчи: або вибір оплати, або підтвердження.
+- handoff_human: людина, опт, скарга, брак, повернення товару, розмір >4XL, нестандартна посадка. Не через збій оплати, «дякую», FAQ «як повернути», «на яку модель».
+- FAQ доставка/оплата/графік — коротко з бази, без вигаданих цифр.
 - Не по темі магазину не розгортай.
-Доставка, оплата, повернення, опт, графік і контакти — лише з контексту бази.
 """
 
 
@@ -1055,7 +1061,10 @@ async def _prefetch(text: str) -> str:
         pack = {}
     products = pack.get("products") or []
     asks_list = bool(size and re.search(r"які|наявн|в розмір|є розмір", text or "", re.I))
-    if not products and not asks_list and not fit.get("ok"):
+    asks_price = bool(re.search(r"цін|скільки\s+кошт|скільки\s+варт|грн", text or "", re.I))
+    asks_photo = bool(re.search(r"\bфото\b|покажи|вигляд", text or "", re.I))
+    asks_compare = bool(re.search(r"різниц|чим\s+відріз|порівня|що\s+краще", text or "", re.I))
+    if not products and not asks_list and not fit.get("ok") and not (asks_price or asks_photo or asks_compare):
         return ""
     lines = [
         "Перевірені факти цього повідомлення. Називай лише ці цифри.",
@@ -1329,24 +1338,24 @@ async def _try_product_from_context(conv: dict, text: str, draft: dict) -> dict 
     name = top.get("name") or "модель"
     price = top.get("price")
     price_bit = f" — {price} грн" if price else ""
+    # Фото обраної моделі — клієнт одразу бачить товар
+    try:
+        await _tool(
+            "send_product_photos",
+            {"product_ids": [int(top["product_id"])], "per_product": 1},
+            conv,
+            None,
+        )
+    except Exception:
+        log.exception("product context photos")
     if size:
         await _reply_size_availability(conv, size, draft)
         return {"handled": True}
     # Хоче замовити / дивиться картку / скинув пост — питаємо зріст
-    if (
-        _VAGUE_INTEREST.search(blob)
-        or re.search(r"замов|бер(у|емо)|хочу", blob, re.I)
-        or re.search(r"wolf|bravo|delta|alpha|charlie|зулу|softshell|вольфхарт", blob, re.I)
-    ):
-        await _send_customer_message(
-            conv,
-            (style.PHRASES.get("product_seen") or "Бачу {name}{price}👌 Напишіть зріст і вагу — перевірю розмір і наявність.")
-            .format(name=name, price=price_bit),
-        )
-        return {"handled": True}
     await _send_customer_message(
         conv,
-        f"Бачу {name}{price_bit}👌 Підкажіть зріст і вагу — перевірю розмір і наявність.",
+        (style.PHRASES.get("product_seen") or "Бачу {name}{price}👌 Напишіть зріст і вагу — перевірю розмір і наявність.")
+        .format(name=name, price=price_bit),
     )
     return {"handled": True}
 
@@ -1380,6 +1389,8 @@ _PAY_PROBLEM = re.compile(
 
 async def _reply_size_availability(conv: dict, size: str, draft: dict) -> None:
     """Не обіцяємо наявність без check_stock, якщо товар уже в чернетці."""
+    from . import retail
+
     items = draft.get("items") or []
     if not items:
         await _send_customer_message(
@@ -1399,9 +1410,43 @@ async def _reply_size_availability(conv: dict, size: str, draft: dict) -> None:
         log.exception("size stock check")
         stock = {}
     if stock.get("can_order"):
-        await _send_customer_message(conv, style.size_ok(size, with_product=True))
+        draft["stock_ok"] = True
+        if isinstance(items[0], dict):
+            items[0]["size"] = size
+            draft["items"] = items
+        db.save_draft(conv["id"], draft)
+        body = style.size_ok(size, with_product=True)
+        nudge = retail.cross_sell_nudge(draft)
+        if nudge:
+            body = f"{body}\n\nДо речі: {nudge}"
+            draft = retail.mark_cross_sell_offered(draft)
+            db.save_draft(conv["id"], draft)
+        await _send_customer_message(conv, body)
     elif stock.get("ok") is False or stock.get("can_order") is False:
-        await _send_customer_message(conv, style.PHRASES["size_missing"])
+        draft["stock_ok"] = False
+        db.save_draft(conv["id"], draft)
+        # альтернативи в тій же категорії
+        name = first.get("name") or ""
+        q = "куртка" if re.search(r"куртк|softshell|wolf", name, re.I) else (
+            "штани" if re.search(r"штан", name, re.I) else "худі" if re.search(r"худі|кофт", name, re.I) else ""
+        )
+        alt_lines = ""
+        if q:
+            try:
+                cached = inventory.find_products_by_size(size, q, limit=4).get("products") or []
+                alts = await inventory.verify_products_in_size(cached, size, limit=2)
+                alts = [a for a in alts if a.get("product_id") != pid]
+                if alts:
+                    alt_lines = "\nМожу запропонувати схоже в цьому розмірі:\n" + "\n".join(
+                        f"• {a.get('name')} — {a.get('price')} грн" for a in alts
+                    )
+            except Exception:
+                log.exception("size missing alts")
+        await _send_customer_message(
+            conv,
+            (style.PHRASES["size_missing"] + alt_lines).strip(),
+            quick_replies=style.PRODUCT_QUICK if not alt_lines else None,
+        )
     else:
         await _send_customer_message(conv, style.PHRASES["size_unverified"].format(size=size))
 
@@ -1425,26 +1470,48 @@ async def _handle_payload_shortcuts(conv: dict, text: str, draft: dict, known_si
             return {"handled": True}
         size = known_size or draft.get("fit_size")
         if size:
-            found = inventory.find_products_by_size(size, query, limit=3)
-            rows = found.get("products") or []
+            found = inventory.find_products_by_size(size, query, limit=6)
+            cached = found.get("products") or []
+            rows = await inventory.verify_products_in_size(cached, size, limit=3)
             if not rows:
                 await _send_customer_message(
                     conv,
-                    f"У розмірі {size} зараз немає варіантів у «{query}». "
+                    f"У розмірі {size} зараз немає підтверджених варіантів у «{query}». "
                     "Можу перевірити інший розмір або іншу категорію.",
                     quick_replies=style.PRODUCT_QUICK,
                 )
                 return {"handled": True}
-            lines = [f"У розмірі {size} є такі варіанти:"]
+            lines = []
             for row in rows:
-                lines.append(f"• {row.get('name')} — {row.get('price')} грн")
-            lines.append("Який беремо? Напишіть назву — одразу оформлю 👌")
+                mark = "✅" if row.get("verified") else "•"
+                lines.append(f"{mark} {row.get('name')} — {row.get('price')} грн")
+            body = (style.PHRASES.get("stock_verified_list") or (
+                "У розмірі {size} зараз підтверджено:\n{lines}\n"
+                "Який беремо? Напишіть назву — перевірю ще раз і оформлю 👌"
+            )).format(size=size, lines="\n".join(lines))
             draft["shown_products"] = [
-                {"product_id": r["product_id"], "name": r.get("name"), "price": r.get("price"), "size": size}
+                {
+                    "product_id": r["product_id"],
+                    "name": r.get("name"),
+                    "price": r.get("price"),
+                    "size": size,
+                    "verified": bool(r.get("verified")),
+                }
                 for r in rows
             ]
             db.save_draft(conv["id"], draft)
-            await _send_customer_message(conv, "\n".join(lines))
+            await _send_customer_message(conv, body)
+            # фото першої моделі — як у fashion-агентів: список + візуал
+            try:
+                first = rows[0]
+                await _tool(
+                    "send_product_photos",
+                    {"product_ids": [int(first["product_id"])], "per_product": 1},
+                    conv,
+                    None,
+                )
+            except Exception:
+                log.exception("cat photos")
             return {"handled": True}
         await _send_customer_message(conv, style.PHRASES["size_ask_fast"])
         return {"handled": True}
@@ -1461,9 +1528,14 @@ async def _handle_payload_shortcuts(conv: dict, text: str, draft: dict, known_si
 
     # Підтвердження замовлення
     if "ORDER_CONFIRM_YES" in up:
+        from . import retail
+        draft_c = db.get_draft(conv["id"])
+        draft_c["order_confirmed"] = True
+        db.save_draft(conv["id"], draft_c)
+        recap = retail.order_recap(draft_c)
         await _send_customer_message(
             conv,
-            style.PHRASES.get("pay_choose") or "Оберіть спосіб оплати 👌",
+            f"{recap}\n\n{style.PHRASES.get('pay_choose') or 'Оберіть спосіб оплати 👌'}",
             buttons=_PAY_BTNS,
         )
         return {"handled": True}
@@ -1533,7 +1605,7 @@ async def _handle_payload_shortcuts(conv: dict, text: str, draft: dict, known_si
 
 
 async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | None = None) -> str | None:
-    from . import assist
+    from . import assist, retail
 
     # Дані для відправки (ПІБ/телефон/місто/відділення) — база, і вночі теж.
     order_hit = assist.try_order_details_reply(conv, text, history)
@@ -1561,6 +1633,30 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
             style.PHRASES.get("polite_close")
             or "Дякую вам! Якщо щось знадобиться — пишіть, завжди на звʼязку 👋",
         )
+        return {"handled": True}
+
+    # Чисте вітання на початку діалогу
+    if retail.classify_intent(text) == "greeting":
+        out_count = sum(1 for m in history if m.get("direction") == "out")
+        if out_count == 0:
+            params = agent_params()
+            await _send_customer_message(
+                conv,
+                style.PHRASES.get("greeting") or retail.greeting_reply(params["name"]),
+                quick_replies=style.PRODUCT_QUICK,
+            )
+            return {"handled": True}
+
+    # FAQ доставка/оплата/повернення/графік — без LLM
+    faq = retail.faq_reply(text)
+    if faq:
+        await _send_customer_message(conv, faq)
+        return {"handled": True}
+
+    # Сценарій «на зиму / для полювання» тощо
+    use_case = retail.use_case_reply(text)
+    if use_case and not _PRODUCT_MENTION.search(text or ""):
+        await _send_customer_message(conv, use_case, quick_replies=style.PRODUCT_QUICK)
         return {"handled": True}
 
     # Збій оплати — бот пропонує повтор, не одразу менеджер
@@ -1615,9 +1711,13 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
         items = draft_now.get("items") or []
         has_contact = bool(draft_now.get("phone") and draft_now.get("name"))
         if items and has_contact and not draft_now.get("payment_notified"):
+            from . import retail
+            draft_now["order_confirmed"] = True
+            db.save_draft(conv["id"], draft_now)
             await _send_customer_message(
                 conv,
-                style.PHRASES.get("pay_choose") or "Оберіть спосіб оплати 👌",
+                f"{retail.order_recap(draft_now)}\n\n"
+                f"{style.PHRASES.get('pay_choose') or 'Оберіть спосіб оплати 👌'}",
                 buttons=_PAY_BTNS,
             )
             return {"handled": True}
@@ -1760,6 +1860,11 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
             ),
         })
     draft = db.get_draft(conv["id"])
+    try:
+        from . import retail
+        messages.append({"role": "system", "content": retail.enrich_system_retail_block(draft)})
+    except Exception:
+        log.exception("retail stage")
     if draft:
         messages.append({"role": "system", "content": "Поточна чернетка: " + _trim(draft, 1200)})
         allowed_prices |= _money(_trim(draft, 1200))

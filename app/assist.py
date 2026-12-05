@@ -260,14 +260,17 @@ def try_order_details_reply(conv: dict, text: str, history: list[dict] | None = 
             "quick_replies": style.PRODUCT_QUICK,
         }
 
-    # Якщо оплату ще не обрано — не «готуємо до відправки», а вибір способу
+    # Якщо оплату ще не обрано — короткий повтор замовлення + вибір способу
     if not draft.get("payment_notified") and not draft.get("payment_status"):
+        from . import retail
+        draft["order_confirmed"] = True
         db.save_draft(conv["id"], draft)
+        recap = retail.order_recap(draft)
         return {
             "handled": True,
             "send": (
-                "Дані прийняв ✅ Залишилось обрати оплату — онлайн зараз або післяплата "
-                "при отриманні на Новій пошті."
+                f"{recap}\n\n"
+                "Оберіть оплату — онлайн зараз або післяплата при отриманні на Новій пошті."
             ),
             "kind": "order_pay_choice",
             "buttons": [
