@@ -137,8 +137,16 @@ def enrich_reply(text: str, draft: dict | None = None) -> tuple[str, list[dict],
 
     t = _strip_urls(t, removed)
 
+    # Вибір оплати — навіть якщо вже є URL Mono (кнопки postback окрім web_url)
+    if re.search(r"онлайн\s+оплат|післяплат|спосіб\s+оплат|PAY_FULL|PAY_COD", t, re.I):
+        has_pay = {b.get("payload") for b in buttons if b.get("type") == "postback"}
+        if "PAY_FULL" not in has_pay and len(buttons) < 3:
+            buttons.append({"type": "postback", "title": "Онлайн оплата", "payload": "PAY_FULL"})
+        if "PAY_COD" not in has_pay and len(buttons) < 3:
+            buttons.append({"type": "postback", "title": "Післяплата", "payload": "PAY_COD"})
+
     # Якщо вже є кнопки-посилання — не додаємо QR (друге повідомлення їх збиває).
-    if not buttons:
+    if not any(b.get("type") == "web_url" for b in buttons):
         if re.search(r"(беру\?|підтвердж|все\s+вірно|оформлю\?)", t, re.I):
             quick.extend([
                 {"title": "Так ✅", "payload": "ORDER_CONFIRM_YES"},
@@ -161,7 +169,7 @@ def enrich_reply(text: str, draft: dict | None = None) -> tuple[str, list[dict],
             from . import style as style_mod
             quick.extend(style_mod.PRODUCT_QUICK)
 
-    return t, normalize_buttons(buttons), normalize_quick_replies(quick)
+    return t, normalize_buttons(buttons)[:3], normalize_quick_replies(quick)
 
 
 def interactive_attachment(buttons: list[dict] | None, quick_replies: list[dict] | None) -> dict | None:

@@ -1116,7 +1116,7 @@ async def _scrub(client, text: str, allowed_prices: set[int], allowed_pct: set[s
                         "role": "system",
                         "content": (
                             "Виправ відповідь консультанта 13pm. Прибери суми в грн і відсотки, яких немає в дозволених. "
-                            "Не додавай нових цифр, моделей і характеристик. Українською, на Ви, 1–3 речення. "
+                            "Не додавай нових цифр, моделей і характеристик. Українською, звертайся «ваш/вам», 1–3 речення. "
                             "Якщо ціну довелося прибрати — напиши, що назвете її з картки товару, без вигаданого числа."
                         ),
                     },
@@ -1246,18 +1246,174 @@ def _bot_asked_measurements(history: list[dict]) -> bool:
     return False
 
 
+_CAT_QUERY = {
+    "CAT_PANTS": "штани",
+    "CAT_JACKET": "куртка",
+    "CAT_HOODIE": "худі",
+    "CAT_OTHER": "",
+}
+_PAY_BTNS = [
+    {"type": "postback", "title": "Онлайн оплата", "payload": "PAY_FULL"},
+    {"type": "postback", "title": "Післяплата", "payload": "PAY_COD"},
+]
+_PAY_PROBLEM = re.compile(
+    r"оплата\s+не\s+прошл|не\s+можу\s+оплат|двічі\s+списал|гроші\s+списал|"
+    r"рахунок\s+не\s+відкри|оплат\w+\s+не\s+працю|посилання\s+не\s+відкри",
+    re.I,
+)
+
+
+async def _reply_size_availability(conv: dict, size: str, draft: dict) -> None:
+    """Не обіцяємо наявність без check_stock, якщо товар уже в чернетці."""
+    items = draft.get("items") or []
+    if not items:
+        await _send_customer_message(
+            conv,
+            style.size_ok(size, with_product=False),
+            quick_replies=style.PRODUCT_QUICK,
+        )
+        return
+    first = items[0] if isinstance(items[0], dict) else {}
+    pid = first.get("product_id")
+    if not pid:
+        await _send_customer_message(conv, style.PHRASES["size_unverified"].format(size=size))
+        return
+    try:
+        stock = await inventory.check_stock(int(pid), size, 1)
+    except Exception:
+        log.exception("size stock check")
+        stock = {}
+    if stock.get("can_order"):
+        await _send_customer_message(conv, style.size_ok(size, with_product=True))
+    elif stock.get("ok") is False or stock.get("can_order") is False:
+        await _send_customer_message(conv, style.PHRASES["size_missing"])
+    else:
+        await _send_customer_message(conv, style.PHRASES["size_unverified"].format(size=size))
+
+
+async def _handle_payload_shortcuts(conv: dict, text: str, draft: dict, known_size: str | None) -> dict | None:
+    """Швидкі гілки для кнопок Meta без LLM."""
+    raw = (text or "").strip()
+    up = raw.upper()
+
+    # Категорія одягу
+    for payload, query in _CAT_QUERY.items():
+        if payload not in up:
+            continue
+        draft["interest_category"] = payload
+        db.save_draft(conv["id"], draft)
+        if payload == "CAT_OTHER":
+            await _send_customer_message(
+                conv,
+                "Підкажіть назву або що саме шукаєте — підберу варіанти 👌",
+            )
+            return {"handled": True}
+        size = known_size or draft.get("fit_size")
+        if size:
+            found = inventory.find_products_by_size(size, query, limit=3)
+            rows = found.get("products") or []
+            if not rows:
+                await _send_customer_message(
+                    conv,
+                    f"У розмірі {size} зараз немає варіантів у «{query}». "
+                    "Можу перевірити інший розмір або іншу категорію.",
+                    quick_replies=style.PRODUCT_QUICK,
+                )
+                return {"handled": True}
+            lines = [f"У розмірі {size} є такі варіанти:"]
+            for row in rows:
+                lines.append(f"• {row.get('name')} — {row.get('price')} грн")
+            lines.append("Який беремо? Напишіть назву — одразу оформлю 👌")
+            draft["shown_products"] = [
+                {"product_id": r["product_id"], "name": r.get("name"), "price": r.get("price"), "size": size}
+                for r in rows
+            ]
+            db.save_draft(conv["id"], draft)
+            await _send_customer_message(conv, "\n".join(lines))
+            return {"handled": True}
+        await _send_customer_message(conv, style.PHRASES["size_ask_fast"])
+        return {"handled": True}
+
+    # Розмір кнопкою
+    size_hit = re.search(r"\bSIZE_(XS|S|M|L|XL|XXL|2XL|3XL|4XL)\b", up)
+    if size_hit:
+        size = inventory.normalize_size(size_hit.group(1))
+        if size:
+            _remember_fit(conv["id"], size=size)
+            draft = db.get_draft(conv["id"])
+            await _reply_size_availability(conv, size, draft)
+            return {"handled": True}
+
+    # Підтвердження замовлення
+    if "ORDER_CONFIRM_YES" in up:
+        await _send_customer_message(
+            conv,
+            style.PHRASES.get("pay_choose") or "Оберіть спосіб оплати 👌",
+            buttons=_PAY_BTNS,
+        )
+        return {"handled": True}
+    if "ORDER_CONFIRM_EDIT" in up:
+        await _send_customer_message(
+            conv,
+            style.PHRASES.get("order_confirm_edit")
+            or "Добре, що саме змінити — товар, розмір, ПІБ, телефон чи відділення НП?",
+        )
+        return {"handled": True}
+
+    # Оплата
+    if "PAY_FULL" in up or "PAY_COD" in up:
+        method = "cod" if "PAY_COD" in up else "full"
+        result = await _create_payment(conv["id"], method=method)
+        if result.get("ok"):
+            if method == "cod":
+                await _send_customer_message(
+                    conv,
+                    "Оформлено з післяплатою ✅ Готуємо до відправки. "
+                    "ТТН надішлемо сюди, щойно зʼявиться 📦",
+                )
+            else:
+                url = result.get("payment_url") or ""
+                body = "Посилання на оплату готова 💳 Натисніть «Оплатити», щоб завершити."
+                btns = [{"type": "web_url", "title": "Оплатити 💳", "url": url}] if url else []
+                await _send_customer_message(conv, body, buttons=btns)
+            return {"handled": True}
+        err = result.get("error") or "Не вийшло створити оплату"
+        await _send_customer_message(
+            conv,
+            f"{err} 👌 Якщо дані вже є — оберіть спосіб ще раз, або напишіть чого не вистачає.",
+            buttons=_PAY_BTNS,
+        )
+        return {"handled": True}
+
+    return None
+
+
 async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | None = None) -> str | None:
     from . import assist
 
     # Дані для відправки (ПІБ/телефон/місто/відділення) — база, і вночі теж.
     order_hit = assist.try_order_details_reply(conv, text, history)
     if order_hit and order_hit.get("send"):
-        await _send_customer_message(conv, order_hit["send"])
+        await _send_customer_message(
+            conv,
+            order_hit["send"],
+            quick_replies=order_hit.get("quick_replies"),
+        )
         return {"handled": True}
     if order_hit and order_hit.get("already"):
         await _send_customer_message(
             conv,
             "Так, дані отримали ✅ Якщо щось змінилось по відділенню — просто напишіть.",
+        )
+        return {"handled": True}
+
+    # Збій оплати — бот пропонує повтор, не одразу менеджер
+    if _PAY_PROBLEM.search(text or ""):
+        await _send_customer_message(
+            conv,
+            style.PHRASES.get("pay_retry")
+            or "Давайте ще раз спробуємо оплату 👌 Оберіть зручний спосіб нижче.",
+            buttons=_PAY_BTNS,
         )
         return {"handled": True}
 
@@ -1275,22 +1431,19 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
         or draft_now.get("fit_size")
     )
 
+    payload_hit = await _handle_payload_shortcuts(conv, text, draft_now, known_size)
+    if payload_hit:
+        return payload_hit
+
     # Кнопка / icebreaker / прохання підібрати — без LLM.
     if _wants_size_help(text) and not parsed_now.get("complete"):
         if known_size:
-            # Розмір уже є — одразу уточнюємо модель, не питаємо зріст знову.
-            if draft_now.get("items"):
-                await _send_customer_message(conv, style.size_ok(known_size, with_product=True))
-            else:
-                await _send_customer_message(
-                    conv,
-                    style.PHRASES["clarify_product_sized"].format(size=known_size),
-                    quick_replies=style.PRODUCT_QUICK,
-                )
+            await _reply_size_availability(conv, known_size, draft_now)
             return {"handled": True}
-        # Meta Ads FAQ уже попросив зріст/вагу — не дублюємо і не йдемо в human.
+        # Meta Ads FAQ уже попросив зріст/вагу — не мовчимо, коротко нагадуємо.
         from . import automation
         if automation.recently_asked_measurements(history):
+            await _send_customer_message(conv, style.PHRASES["size_ask_wait"])
             return {"handled": True}
         await _send_customer_message(conv, style.PHRASES["size_ask_fast"])
         return {"handled": True}
@@ -1335,7 +1488,8 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
             weight_kg=parsed_fit.get("weight_kg"),
             alt=fit_early.get("alt"),
         )
-        await _send_customer_message(conv, style.size_ok(fit_early["size"], with_product=False))
+        draft_now = db.get_draft(conv["id"])
+        await _reply_size_availability(conv, fit_early["size"], draft_now)
         return {"handled": True}
     if not cfg.openai_api_key:
         return None

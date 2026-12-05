@@ -239,7 +239,23 @@ def try_order_details_reply(conv: dict, text: str, history: list[dict] | None = 
     phone = shop.normalize_phone(text)
     if phone:
         draft["phone"] = phone
+    fio = _FIO.search(text or "")
+    if fio and not draft.get("name"):
+        draft["name"] = fio.group(0).strip()[:120]
     draft["delivery_raw"] = (text or "")[:500]
+
+    # Без товару в чернетці не обіцяємо «готуємо до відправки»
+    if not (draft.get("items") or []):
+        db.save_draft(conv["id"], draft)
+        return {
+            "handled": True,
+            "send": style.PHRASES.get("order_need_product") or (
+                "Дані прийняв 👍 Підкажіть ще, яку модель оформлюємо — штани, куртку чи худі/кофту?"
+            ),
+            "kind": "order_need_product",
+            "quick_replies": style.PRODUCT_QUICK,
+        }
+
     draft["order_thanks_sent"] = True
     draft["order_thanks_at"] = int(time.time())
     db.save_draft(conv["id"], draft)

@@ -480,7 +480,20 @@ async def handle_event(ev: dict) -> None:
             assist.cancel_timer(fresh["id"])
         reply_text = inbound_text
         if not reply_text and (fresh.get("mode") == "bot" or assist_ok) and ev.get("attachments"):
-            reply_text = "клієнт надіслав фото/вкладення"
+            # Немає vision — чіткий запит текстом замість порожнього LLM-плейсхолдера
+            from app import style as style_mod
+            reply_text = style_mod.PHRASES.get("attachment_clarify") or (
+                "Бачу вкладення 👌 Напишіть текстом модель або зріст і вагу."
+            )
+            # одразу відповімо шаблоном, без LLM
+            try:
+                if settings.get("auto_reply_enabled", True):
+                    from app.agent import _send_customer_message
+                    await _send_customer_message(fresh, reply_text)
+                    reply_text = ""  # вже відповіли
+            except Exception:
+                log.exception("attachment clarify")
+                reply_text = "клієнт надіслав фото/вкладення"
         if not settings["auto_reply_enabled"]:
             log.info("Авто відповідь вимкнена в налаштуваннях")
         elif reply_text and (fresh.get("mode") == "bot" or assist_ok):
