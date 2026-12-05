@@ -146,7 +146,7 @@ SYSTEM = """Тебе звати {name}. Ти менеджер {shop} ({site}) в
 - can_order=false — не обіцяй. Перед save_draft завжди check_stock. Розміри — списком, не «від S до XL».
 - Замовлення: товар + розмір (з fit_size якщо є) → save_draft → ПІБ/телефон/місто/відділення → Так/Змінити → кнопки PAY_FULL / PAY_COD → create_payment лише після вибору.
 - Якщо клієнт уже надіслав ПІБ/телефон/місто/відділення НП — одразу подякуй і скажи що готуєте до відправки (навіть вночі). Не мовчи.
-- handoff_human: просять людину, опт, скарга, брак, повернення, розмір >4XL, нестандартна посадка. Не через збій оплати.
+- handoff_human: просять людину, опт, скарга, брак, повернення, розмір >4XL, нестандартна посадка. Не через збій оплати, «дякую», «ні дякую», «гарного вечора» чи «на яку модель».
 - Не по темі магазину не розгортай.
 Доставка, оплата, повернення, опт, графік і контакти — лише з контексту бази.
 """
@@ -763,20 +763,32 @@ async def _tool(name: str, args: dict, conv: dict, inbound_mid: str | None, turn
             return {"ok": True, "reaction": applied}
         if name == "handoff_human":
             reason = (args.get("reason") or "").lower()
-            blocked = any(word in reason for word in ("техні", "create_payment", "invoice", "mono api"))
+            blocked = any(
+                word in reason
+                for word in (
+                    "техні", "create_payment", "invoice", "mono api",
+                    "дякую", "спасибі", "вечор", "прощай", "не треба", "ні дякую",
+                )
+            )
+            # Без широких «оплат/замовлен» — через них LLM зливав «дякую» і уточнення моделі в human
             allowed = any(
                 word in reason
                 for word in (
                     "менеджер", "оператор", "людин", "опт", "гурт", "співпрац", "пошит", "пошив",
                     "дроп", "поверн", "обмін", "брак", "скарг", "скарж", "конфлікт", "негатив",
-                    "індивід", "немає даних", "не впевн", "посадк", "самовивіз", "оплат", "замовлен",
+                    "індивід", "немає даних", "не впевн", "посадк", "самовивіз",
+                    "5xl", "6xl", "поза рядом", "більш", "4xl",
                 )
             )
             if blocked or not allowed:
                 return {
                     "ok": False,
                     "mode": "bot",
-                    "error": "Залишайся в діалозі. Передавай людині опт, скаргу, брак, повернення, самовивіз або коли клієнт сам просить менеджера. Не через збій оплати.",
+                    "error": (
+                        "Залишайся в діалозі. Не передавай людині подяки, «ні дякую», уточнення моделі "
+                        "чи збій оплати. Human лише: просять менеджера, опт, скарга, брак, повернення, "
+                        "самовивіз, розмір >4XL."
+                    ),
                 }
             sent = await _escalate(conv, (args.get("reason") or "потрібен менеджер").strip())
             if turn is not None and sent.get("ok"):
@@ -1225,17 +1237,43 @@ _PRODUCT_MENTION = re.compile(
 )
 _VAGUE_INTEREST = re.compile(
     r"хочу\s+замовити|замовити\s+зі\s+знижк|цікавить|що\s+порекоменд|які\s+є\s*\?|"
-    r"що\s+є\s+в\s+наявност|оформити|бер(у|емо)|куплю|^замовити$|давайте\s+замов",
+    r"що\s+є\s+в\s+наявност|оформити|бер(у|емо)|куплю|^замовити$|давайте\s+замов|"
+    r"на\s+яку\s+модель|яку\s+модель|яка\s+модель|які\s+модел",
     re.I,
 )
+_POLITE_CLOSE = re.compile(
+    r"дякую|спасибі|благодар|гарного\s+(вечор|дня|ранку|тихого)|тихого\s+вечор|"
+    r"на\s+все\s+добре|всього\s+добр|все\s+(маєш|добре|ок|супер)|"
+    r"не\s+треба|не\s+потрібн|ні,\s*дякую|^ні$|^нет$",
+    re.I,
+)
+_MEASURE_ONLY = re.compile(
+    r"^(?:зріст|ваг\w*|розмір)?\s*[:=]?\s*\d{2,3}(?:\s*[/,]\s*|\s+)\d{2,3}\s*(?:кг|см)?$"
+    r"|^(?:ua|уа)?\s*\d{2}\s*$"
+    r"|^\d{2,3}\s*(?:см)?\s*[/,]\s*\d{2,3}\s*(?:кг)?$",
+    re.I,
+)
+
+
+def _is_polite_close(text: str) -> bool:
+    t = (text or "").strip()
+    if not t or len(t) > 140:
+        return False
+    if re.search(r"менеджер|оператор|позов|потрібен\s+менедж|скарл|брак|поверн", t, re.I):
+        return False
+    if not _POLITE_CLOSE.search(t):
+        return False
+    # не плутати з «дякую, хочу замовити куртку»
+    if _PRODUCT_MENTION.search(t) or _VAGUE_INTEREST.search(t):
+        return False
+    if sizing.parse_measurements(t).get("complete"):
+        return False
+    return True
 
 
 def _needs_product_clarify(text: str, draft: dict, recent_user: list[str]) -> bool:
     """True, якщо клієнт хоче купити/дивитись, але модель ще не названа."""
     if draft.get("items"):
-        return False
-    blob = "\n".join([*(recent_user or []), text or ""])
-    if _PRODUCT_MENTION.search(blob):
         return False
     if _PRODUCT_MENTION.search(text or ""):
         return False
@@ -1448,6 +1486,17 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
         )
         return {"handled": True}
 
+    # Подяка / «ні, дякую» / «гарного вечора» — не в чергу менеджера
+    if _is_polite_close(text):
+        if (conv.get("mode") or "bot") != "bot":
+            db.set_mode(conv["id"], "bot")
+        await _send_customer_message(
+            conv,
+            style.PHRASES.get("polite_close")
+            or "Дякую вам! Якщо щось знадобиться — пишіть, завжди на звʼязку 👋",
+        )
+        return {"handled": True}
+
     # Збій оплати — бот пропонує повтор, не одразу менеджер
     if _PAY_PROBLEM.search(text or ""):
         await _send_customer_message(
@@ -1526,10 +1575,26 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
         return {"handled": True}
 
     if fit_early.get("out_of_range") or fit_early.get("needs_manager"):
-        # Ескалуємо лише коли заміри в цьому або свіжому повідомленні, не зі старої історії.
-        if parsed_now.get("complete") or (
-            _bot_asked_measurements(history) and sizing.parse_measurements(*recent_user[-2:]).get("complete")
-        ):
+        # Лише коли ЦЕ повідомлення — заміри (не «на яку модель» на фоні старих 184/140).
+        this_is_measures = bool(
+            parsed_now.get("complete")
+            or (
+                _MEASURE_ONLY.match((text or "").strip())
+                and sizing.parse_measurements(*recent_user[-2:]).get("complete")
+            )
+        )
+        if this_is_measures:
+            draft_oor = db.get_draft(conv["id"])
+            if draft_oor.get("out_of_range_notified"):
+                await _send_customer_message(
+                    conv,
+                    style.PHRASES.get("out_of_range_again")
+                    or "Так, поки максимум 4XL. Можу ще підказати по моделях до 4XL 👌",
+                )
+                return {"handled": True}
+            draft_oor["out_of_range_notified"] = True
+            draft_oor["out_of_range_reason"] = (fit_early.get("reason") or "")[:200]
+            db.save_draft(conv["id"], draft_oor)
             await _escalate(
                 conv,
                 fit_early.get("reason") or "розмір поза рядом / потрібен менеджер",
