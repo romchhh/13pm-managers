@@ -397,6 +397,22 @@ def get_message(msg_id: int) -> dict | None:
         return _decode_message(dict(row)) if row else None
 
 
+def patch_message_text(msg_id: int, text: str, *, conv_id: int | None = None) -> None:
+    """Оновлює текст inbound після enrich (caption/vision), щоб історія знала модель."""
+    text = (text or "").strip()
+    if not msg_id or not text:
+        return
+    with conn() as c:
+        c.execute("UPDATE messages SET text=? WHERE id=?", (text, msg_id))
+        if conv_id:
+            preview = _preview_text(text, None)
+            c.execute(
+                "UPDATE conversations SET last_text=? WHERE id=? AND last_message_at=("
+                "SELECT created_at FROM messages WHERE id=?)",
+                (preview, conv_id, msg_id),
+            )
+
+
 def set_message_reaction(msg_id: int, reaction: str | None) -> dict | None:
     with conn() as c:
         c.execute("UPDATE messages SET reaction=? WHERE id=?", (reaction or None, msg_id))

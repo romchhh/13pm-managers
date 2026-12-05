@@ -59,7 +59,7 @@ def verify_signature(raw_body: bytes, header: str | None) -> bool:
 
 
 def _normalize_attachments(raw: list | None) -> list[dict]:
-    """Зберігає title/url з share/template — без цього бот «не бачить» картку товару з реклами."""
+    """Зберігає title/url/media_id з ig_post/share — без цього бот «не бачить» картку товару."""
     out = []
     for a in raw or []:
         if not isinstance(a, dict):
@@ -70,13 +70,22 @@ def _normalize_attachments(raw: list | None) -> list[dict]:
             payload.get("url")
             or payload.get("fallback_url")
             or payload.get("target_url")
+            or payload.get("media_url")
             or a.get("url")
         )
         title = (
             payload.get("title")
             or payload.get("name")
+            or payload.get("caption")
             or a.get("title")
             or a.get("name")
+            or ""
+        )
+        media_id = (
+            payload.get("ig_post_media_id")
+            or payload.get("media_id")
+            or payload.get("reel_video_id")
+            or a.get("ig_post_media_id")
             or ""
         )
         # Instagram / Messenger generic template / product share
@@ -87,24 +96,38 @@ def _normalize_attachments(raw: list | None) -> list[dict]:
             if not title:
                 title = (el.get("title") or el.get("name") or "").strip()
             if not url:
-                url = el.get("url") or (el.get("default_action") or {}).get("url")
+                url = (
+                    el.get("image_url")
+                    or el.get("url")
+                    or (el.get("default_action") or {}).get("url")
+                )
             if el.get("subtitle") and title and el.get("subtitle") not in title:
                 title = f"{title} {el.get('subtitle')}"
         product = payload.get("product") if isinstance(payload.get("product"), dict) else {}
         if product:
             title = title or (product.get("name") or product.get("title") or "")
-            url = url or product.get("url") or product.get("link")
-        if typ == "fallback" and not url and not title:
+            url = url or product.get("url") or product.get("link") or product.get("image_url")
+        if typ == "fallback" and not url and not title and not media_id:
             continue
-        keep_type = typ if typ in ("image", "video", "audio", "file", "share", "template", "ig_reel", "ig_post") else "file"
-        if keep_type in ("share", "template", "ig_reel", "ig_post") and not url and not title:
-            keep_type = "file"
-        item = {"type": keep_type if keep_type in ("image", "video", "audio", "file") else "file"}
+        # UI: ig_post/share з превʼю → image; інакше video/audio/file
+        if typ in ("image", "ig_post", "share", "template") and url:
+            store_type = "image"
+        elif typ in ("video", "ig_reel", "reel") and url:
+            store_type = "video"
+        elif typ in ("audio", "file", "image", "video"):
+            store_type = typ
+        else:
+            store_type = "file"
+        item = {
+            "type": store_type,
+            "kind": typ,
+        }
         if url:
             item["url"] = url
         if title:
-            item["name"] = str(title).strip()[:240]
-        # для каталогу / UI
+            item["name"] = str(title).strip()[:400]
+        if media_id:
+            item["media_id"] = str(media_id).strip()
         if payload.get("price") is not None:
             item["price"] = payload.get("price")
         out.append(item)
@@ -119,11 +142,15 @@ def attachment_context(attachments: list | None) -> str:
             continue
         name = (a.get("name") or a.get("title") or "").strip()
         url = (a.get("url") or "").strip()
+        kind = (a.get("kind") or a.get("type") or "").lower()
         if name:
             parts.append(name)
         # site product links інколи в url
         if url and ("13pm" in url.lower() or "product" in url.lower() or "catalog" in url.lower()):
             parts.append(url)
+        # позначка типу — щоб у blob був сигнал «пост»
+        if kind in ("ig_post", "share", "ig_reel", "reel", "template") and name:
+            pass  # name уже достатньо
     # унікальні підряд
     out: list[str] = []
     for p in parts:
@@ -169,7 +196,7 @@ def parse_webhook(payload: dict) -> list[dict]:
                 })
                 continue
 
-            msg, postback = m.get("message"), m.get("postback")
+            msg, postback, referral = m.get("message"), m.get("postback"), m.get("referral")
             if msg:
                 if msg.get("is_deleted"):
                     continue
@@ -189,6 +216,13 @@ def parse_webhook(payload: dict) -> list[dict]:
                         text = att_ctx
                     elif att_ctx.lower() not in text.lower():
                         text = f"{text}\n{att_ctx}".strip()
+                # Реклама / icebreaker: ads_context_data інколи несе назву товару
+                ref = msg.get("referral") if isinstance(msg.get("referral"), dict) else None
+                if ref:
+                    ads = ref.get("ads_context_data") if isinstance(ref.get("ads_context_data"), dict) else {}
+                    ad_title = (ads.get("ad_title") or ads.get("post_id") or ref.get("ref") or "").strip()
+                    if ad_title and ad_title.lower() not in text.lower():
+                        text = f"{text}\n{ad_title}".strip() if text else ad_title
                 if not text and not attachments:
                     continue
                 events.append({
@@ -210,6 +244,20 @@ def parse_webhook(payload: dict) -> list[dict]:
                         "type": "message",
                         "channel": channel, "customer_id": sender, "is_echo": False,
                         "text": text, "attachments": [], "mid": postback.get("mid"), "ts": ts,
+                    })
+            elif referral and isinstance(referral, dict) and sender:
+                ads = referral.get("ads_context_data") if isinstance(referral.get("ads_context_data"), dict) else {}
+                bits = [
+                    (referral.get("ref") or "").strip(),
+                    (ads.get("ad_title") or "").strip(),
+                    (referral.get("type") or "").strip(),
+                ]
+                text = " ".join(x for x in bits if x).strip()
+                if text:
+                    events.append({
+                        "type": "message",
+                        "channel": channel, "customer_id": sender, "is_echo": False,
+                        "text": text, "attachments": [], "mid": None, "ts": ts,
                     })
     return [e for e in events if e.get("customer_id")]
 

@@ -1289,22 +1289,29 @@ def _needs_product_clarify(text: str, draft: dict, recent_user: list[str]) -> bo
 
 
 async def _try_product_from_context(conv: dict, text: str, draft: dict) -> dict | None:
-    """Якщо в тексті/share є модель (WOLFHART тощо) — фіксуємо товар і ведемо далі, без «штани чи худі?»."""
+    """Якщо в тексті/share/caption/vision є модель — фіксуємо товар, без «штани чи худі?»."""
     if draft.get("items"):
         return None
-    if not _PRODUCT_MENTION.search(text or ""):
+    blob = text or ""
+    if not _PRODUCT_MENTION.search(blob):
         return None
     # Не перебивати чисті заміри
-    if sizing.parse_measurements(text or "").get("complete") and not re.search(
-        r"куртк|штани|худі|wolf|bravo|delta|alpha|charlie|зулу", text or "", re.I
+    if sizing.parse_measurements(blob).get("complete") and not re.search(
+        r"куртк|штани|худі|wolf|bravo|delta|alpha|charlie|зулу|softshell|вольф", blob, re.I
     ):
         return None
-    found = inventory.resolve_products(text or "", limit=3)
+    found = inventory.resolve_products(blob, limit=3)
     rows = found.get("products") or []
     if not rows:
         return None
-    # Якщо явно куртка/модель — беремо найкращий match
+    # Конкретна модель (WOLFHART / Bravo) важливіша за голу «куртка»
     top = rows[0]
+    if len(rows) > 1 and re.search(r"wolf|bravo|delta|alpha|charlie|зулу|softshell", blob, re.I):
+        for row in rows:
+            nm = (row.get("name") or "").lower()
+            if any(k in nm for k in ("wolf", "bravo", "delta", "alpha", "charlie", "zulu", "softshell", "зулу")):
+                top = row
+                break
     size = draft.get("fit_size")
     draft["interest_product_id"] = top.get("product_id")
     draft["interest_product_name"] = top.get("name")
@@ -1325,12 +1332,16 @@ async def _try_product_from_context(conv: dict, text: str, draft: dict) -> dict 
     if size:
         await _reply_size_availability(conv, size, draft)
         return {"handled": True}
-    # Хоче замовити / дивитьс картку — питаємо зріст або підтверджуємо модель
-    if _VAGUE_INTEREST.search(text or "") or re.search(r"замов|бер(у|емо)|хочу", text or "", re.I):
+    # Хоче замовити / дивиться картку / скинув пост — питаємо зріст
+    if (
+        _VAGUE_INTEREST.search(blob)
+        or re.search(r"замов|бер(у|емо)|хочу", blob, re.I)
+        or re.search(r"wolf|bravo|delta|alpha|charlie|зулу|softshell|вольфхарт", blob, re.I)
+    ):
         await _send_customer_message(
             conv,
-            f"Так, {name}{price_bit}👌 "
-            + (style.PHRASES.get("size_ask") or "Напишіть зріст і вагу — підберу розмір 👌"),
+            (style.PHRASES.get("product_seen") or "Бачу {name}{price}👌 Напишіть зріст і вагу — перевірю розмір і наявність.")
+            .format(name=name, price=price_bit),
         )
         return {"handled": True}
     await _send_customer_message(
@@ -1568,15 +1579,20 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
         return {"handled": True}
 
     recent_user = _recent_user_texts(history, text)
-    # Підтягнути назву з вкладення попереднього inbound, якщо в цьому тексті лише «хочу замовити»
+    # Підтягнути назву з попереднього inbound (текст + title share), якщо зараз лише «хочу замовити»
     if not _PRODUCT_MENTION.search(text or ""):
-        for m in reversed(history[-6:]):
+        for m in reversed(history[-8:]):
             if m.get("direction") != "in":
                 continue
             att_ctx = meta.attachment_context(m.get("attachments") or [])
             blob = f"{m.get('text') or ''}\n{att_ctx}".strip()
             if _PRODUCT_MENTION.search(blob):
                 text = f"{text}\n{blob}".strip() if text else blob
+                break
+            # Збережений текст після enrich (caption/vision) уже в m.text
+            if _PRODUCT_MENTION.search(m.get("text") or ""):
+                prev = (m.get("text") or "").strip()
+                text = f"{text}\n{prev}".strip() if text else prev
                 break
     parsed_now = sizing.parse_measurements(text)
     fit_early = sizing.suggest_from_text(*recent_user)

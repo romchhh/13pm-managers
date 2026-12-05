@@ -478,21 +478,31 @@ async def handle_event(ev: dict) -> None:
                     )
         else:
             assist.cancel_timer(fresh["id"])
-        from app import meta as meta_mod
-        att_ctx = meta_mod.attachment_context(ev.get("attachments") or [])
+        from app import media_insight
+        atts = ev.get("attachments") or []
         reply_text = inbound_text
-        if att_ctx and (not reply_text or att_ctx.lower() not in reply_text.lower()):
-            reply_text = f"{reply_text}\n{att_ctx}".strip() if reply_text else att_ctx
-        if not reply_text and (fresh.get("mode") == "bot" or assist_ok) and ev.get("attachments"):
-            # Немає title у Meta — тоді просимо текст (vision немає)
+        if atts:
+            # title → Graph caption → vision: щоб бот розумів пост/фото товару
+            try:
+                enriched = await media_insight.enrich_inbound_text(inbound_text, atts)
+                if enriched and enriched != inbound_text:
+                    reply_text = enriched
+                    if msg.get("id"):
+                        db.patch_message_text(msg["id"], enriched, conv_id=fresh["id"])
+                elif enriched:
+                    reply_text = enriched
+            except Exception:
+                log.exception("media enrich conv=%s", fresh.get("id"))
+        if not reply_text and (fresh.get("mode") == "bot" or assist_ok) and atts:
+            # Лише якщо ні caption, ні vision не дали сигнал — просимо текстом
             from app import style as style_mod
-            reply_text = style_mod.PHRASES.get("attachment_clarify") or (
+            clarify = style_mod.PHRASES.get("attachment_clarify") or (
                 "Бачу вкладення 👌 Напишіть текстом модель або зріст і вагу."
             )
             try:
                 if settings.get("auto_reply_enabled", True):
                     from app.agent import _send_customer_message
-                    await _send_customer_message(fresh, reply_text)
+                    await _send_customer_message(fresh, clarify)
                     reply_text = ""
             except Exception:
                 log.exception("attachment clarify")
