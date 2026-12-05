@@ -256,6 +256,22 @@ def try_order_details_reply(conv: dict, text: str, history: list[dict] | None = 
             "quick_replies": style.PRODUCT_QUICK,
         }
 
+    # Якщо оплату ще не обрано — не «готуємо до відправки», а вибір способу
+    if not draft.get("payment_notified") and not draft.get("payment_status"):
+        db.save_draft(conv["id"], draft)
+        return {
+            "handled": True,
+            "send": (
+                "Дані прийняв ✅ Залишилось обрати оплату — онлайн зараз або післяплата "
+                "при отриманні на Новій пошті."
+            ),
+            "kind": "order_pay_choice",
+            "buttons": [
+                {"type": "postback", "title": "Онлайн оплата", "payload": "PAY_FULL"},
+                {"type": "postback", "title": "Післяплата", "payload": "PAY_COD"},
+            ],
+        }
+
     draft["order_thanks_sent"] = True
     draft["order_thanks_at"] = int(time.time())
     db.save_draft(conv["id"], draft)

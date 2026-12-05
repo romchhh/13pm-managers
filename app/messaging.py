@@ -137,8 +137,19 @@ def enrich_reply(text: str, draft: dict | None = None) -> tuple[str, list[dict],
 
     t = _strip_urls(t, removed)
 
-    # Вибір оплати — навіть якщо вже є URL Mono (кнопки postback окрім web_url)
-    if re.search(r"онлайн\s+оплат|післяплат|спосіб\s+оплат|PAY_FULL|PAY_COD", t, re.I):
+    # Кнопки PAY_* лише коли реально просимо ОБРАТИ спосіб — не через згадку «діє післяплата».
+    asking_pay_choice = bool(
+        re.search(
+            r"спосіб\s+оплат|оберіть\s+(?:зручний\s+)?спосіб|як\s+оплат|"
+            r"обрати\s+оплат|залишилось\s+обрати|"
+            r"онлайн\s+(?:зараз\s+)?або\s+післяплат|"
+            r"онлайн\s+оплат\w*.{0,40}післяплат|післяплат\w*.{0,40}онлайн|"
+            r"\bPAY_FULL\b|\bPAY_COD\b",
+            t,
+            re.I,
+        )
+    )
+    if asking_pay_choice:
         has_pay = {b.get("payload") for b in buttons if b.get("type") == "postback"}
         if "PAY_FULL" not in has_pay and len(buttons) < 3:
             buttons.append({"type": "postback", "title": "Онлайн оплата", "payload": "PAY_FULL"})

@@ -670,22 +670,31 @@ async def _create_payment(conv_id: int, method: str = "full") -> dict:
     amount = sum(int(it.get("price") or 0) * int(it.get("quantity") or 1) for it in site_items)
     if amount <= 0:
         return {"ok": False, "error": "Немає ціни в чернетці. Уточни товар через search_knowledge і збережи price."}
+    mono_hook = None
     if method != "cod":
         from .mono import invoice_id_from_url, public_webhook_url
 
         if payment_url and not invoice_id:
             invoice_id = invoice_id_from_url(payment_url)
         # Власний інвойс з webHookUrl — щоб Mono бив у /webhook/mono
+        mono_hook = public_webhook_url()
         mono = await shop.create_mono_invoice(
             amount_uah=amount,
             reference=pay_ref,
             destination="Замовлення 13pm tactic",
             items=site_items,
-            web_hook_url=public_webhook_url(),
+            web_hook_url=mono_hook,
         )
         if mono.get("ok") and mono.get("payment_url"):
             payment_url = mono["payment_url"]
             invoice_id = mono.get("invoice_id") or invoice_id
+            mono_hook = mono.get("web_hook_url") or mono_hook
+            if not mono_hook:
+                log.warning(
+                    "Mono invoice без webHookUrl conv=%s — success webhook не прийде. "
+                    "Задай PUBLIC_BASE_URL=https://manager.13pm.com.ua",
+                    conv_id,
+                )
         elif not payment_url:
             site_err = site.get("error") or "сайт не повернув посилання"
             return {
@@ -705,6 +714,7 @@ async def _create_payment(conv_id: int, method: str = "full") -> dict:
     draft["invoice_id"] = invoice_id
     draft["payment_reference"] = pay_ref if method != "cod" else draft.get("payment_reference")
     draft["amount"] = amount
+    draft["mono_webhook"] = mono_hook or ""
     if site.get("ok"):
         raw = site.get("raw") if isinstance(site.get("raw"), dict) else {}
         draft["order_id"] = str(raw.get("id") or raw.get("orderId") or draft.get("order_id") or "")
@@ -722,6 +732,7 @@ async def _create_payment(conv_id: int, method: str = "full") -> dict:
         "amount": amount,
         "invoice_id": invoice_id,
         "payment_reference": draft.get("payment_reference"),
+        "web_hook_url": mono_hook,
         "say": "Клієнту вже піде одне повідомлення про оплату. Друге не пиши і кнопку сам не дублюй.",
     }
 
@@ -1363,26 +1374,55 @@ async def _handle_payload_shortcuts(conv: dict, text: str, draft: dict, known_si
     # Оплата
     if "PAY_FULL" in up or "PAY_COD" in up:
         method = "cod" if "PAY_COD" in up else "full"
+        draft_pay = db.get_draft(conv["id"])
+        if draft_pay.get("payment_notified") == method:
+            await _send_customer_message(
+                conv,
+                "Цей спосіб уже оформлено ✅ Якщо треба інший — напишіть.",
+            )
+            return {"handled": True}
         result = await _create_payment(conv["id"], method=method)
         if result.get("ok"):
+            amount = result.get("amount") or 0
             if method == "cod":
                 await _send_customer_message(
                     conv,
-                    "Оформлено з післяплатою ✅ Готуємо до відправки. "
-                    "ТТН надішлемо сюди, щойно зʼявиться 📦",
+                    f"Добре, тоді післяплата. На Новій пошті буде {amount} грн, "
+                    "комісія перевізника за переказ — 2% + 20 грн. Щойно відправимо — надішлю ТТН 📦",
                 )
             else:
                 url = result.get("payment_url") or ""
-                body = "Посилання на оплату готова 💳 Натисніть «Оплатити», щоб завершити."
-                btns = [{"type": "web_url", "title": "Оплатити 💳", "url": url}] if url else []
-                await _send_customer_message(conv, body, buttons=btns)
+                hook = result.get("web_hook_url") or ""
+                if not url:
+                    await _send_customer_message(
+                        conv,
+                        "Не вийшло створити посилання на оплату. Спробуйте післяплату або ще раз онлайн 👌",
+                        buttons=_PAY_BTNS,
+                    )
+                    return {"handled": True}
+                body = (
+                    f"Супер, {amount} грн. Ось повна оплата онлайн — кнопка відкриє Monobank."
+                    + ("" if hook else "")
+                )
+                await _send_customer_message(
+                    conv,
+                    body,
+                    buttons=[{"type": "web_url", "title": "Оплатити 💳", "url": url}],
+                )
+            draft_pay = db.get_draft(conv["id"])
+            draft_pay["payment_notified"] = method
+            db.save_draft(conv["id"], draft_pay)
             return {"handled": True}
         err = result.get("error") or "Не вийшло створити оплату"
-        await _send_customer_message(
-            conv,
-            f"{err} 👌 Якщо дані вже є — оберіть спосіб ще раз, або напишіть чого не вистачає.",
-            buttons=_PAY_BTNS,
-        )
+        # Дружелюбніше, без сирого traceback у чат
+        if "ПІБ" in err or "телефон" in err or "товар" in err.lower() or "чернетц" in err.lower():
+            msg = (
+                "Щоб оформити оплату, потрібні товар, ПІБ і телефон. "
+                "Напишіть їх одним повідомленням — і знову оберіть спосіб 👌"
+            )
+        else:
+            msg = f"{err} 👌 Оберіть спосіб ще раз або напишіть, чого не вистачає."
+        await _send_customer_message(conv, msg, buttons=_PAY_BTNS)
         return {"handled": True}
 
     return None
@@ -1397,6 +1437,7 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
         await _send_customer_message(
             conv,
             order_hit["send"],
+            buttons=order_hit.get("buttons"),
             quick_replies=order_hit.get("quick_replies"),
         )
         return {"handled": True}
@@ -1434,6 +1475,33 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
     payload_hit = await _handle_payload_shortcuts(conv, text, draft_now, known_size)
     if payload_hit:
         return payload_hit
+
+    # «Так / беру / замовляю» після пропозиції — детерміновано ведемо далі
+    if re.search(r"^(так|да|ок|ok|беру|давай|замовляю|хочу|оформлюй)\b", (text or "").strip(), re.I):
+        items = draft_now.get("items") or []
+        has_contact = bool(draft_now.get("phone") and draft_now.get("name"))
+        if items and has_contact and not draft_now.get("payment_notified"):
+            await _send_customer_message(
+                conv,
+                style.PHRASES.get("pay_choose") or "Оберіть спосіб оплати 👌",
+                buttons=_PAY_BTNS,
+            )
+            return {"handled": True}
+        if items and not has_contact:
+            product = (items[0] or {}).get("name") if isinstance(items[0], dict) else None
+            size = known_size or draft_now.get("fit_size")
+            await _send_customer_message(
+                conv,
+                style.order_ready(product=product, size=size),
+            )
+            return {"handled": True}
+        if known_size and not items:
+            await _send_customer_message(
+                conv,
+                style.PHRASES["clarify_product_sized"].format(size=known_size),
+                quick_replies=style.PRODUCT_QUICK,
+            )
+            return {"handled": True}
 
     # Кнопка / icebreaker / прохання підібрати — без LLM.
     if _wants_size_help(text) and not parsed_now.get("complete"):
