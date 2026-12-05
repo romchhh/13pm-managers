@@ -181,11 +181,11 @@ def agent_params() -> dict:
     return {
         "name": name,
         "model": model[:80],
-        "temperature": num("temperature", 0.45, 0, 1.3),
+        "temperature": num("temperature", 0.35, 0, 1.3),
         "top_p": num("top_p", 0.9, 0.1, 1),
-        "max_tokens": integ("max_tokens", 480, 80, 900),
-        "presence_penalty": num("presence_penalty", 0.25, -2, 2),
-        "frequency_penalty": num("frequency_penalty", 0.15, -2, 2),
+        "max_tokens": integ("max_tokens", 380, 80, 900),
+        "presence_penalty": num("presence_penalty", 0.1, -2, 2),
+        "frequency_penalty": num("frequency_penalty", 0.2, -2, 2),
         "memory_messages": integ("memory_messages", 12, 4, 28),
         "memory_enabled": bool(raw.get("memory_enabled", True)),
     }
@@ -585,16 +585,18 @@ async def _save_draft(conv_id: int, patch: dict) -> dict:
                 continue
             if not locked.get("size") and fit_size:
                 locked["size"] = fit_size
-            if locked.get("size"):
-                stock = await inventory.check_stock(locked["product_id"], locked["size"], locked["quantity"])
-                if not stock.get("can_order"):
-                    notes.append(
-                        f"{locked['name']} {locked['size']}: не додано, can_order=false, "
-                        f"доступно {stock.get('available_units')}"
-                    )
-                    continue
-                if stock.get("verified") is False:
-                    notes.append(f"{locked['name']}: залишок лише з кешу, сайт не підтвердив")
+            if not locked.get("size"):
+                notes.append(f"{locked.get('name') or 'товар'}: немає розміру — спочатку suggest_size / fit_size")
+                continue
+            stock = await inventory.check_stock(locked["product_id"], locked["size"], locked["quantity"])
+            if not stock.get("can_order"):
+                notes.append(
+                    f"{locked['name']} {locked['size']}: не додано, can_order=false, "
+                    f"доступно {stock.get('available_units')}"
+                )
+                continue
+            if stock.get("verified") is False:
+                notes.append(f"{locked['name']}: залишок лише з кешу, сайт не підтвердив")
             clean.append(locked)
         if not clean:
             return {
@@ -636,20 +638,28 @@ async def _create_payment(conv_id: int, method: str = "full") -> dict:
     items = draft.get("items") or []
     if not items or not draft.get("phone") or not draft.get("name"):
         return {"ok": False, "error": "У чернетці потрібні товари, ПІБ і телефон. Спочатку save_draft."}
+    fit = (draft.get("fit_size") or "").strip() or None
     site_items = []
     for it in items:
         locked, err = _lock_catalog_item(it if isinstance(it, dict) else {})
         if err or not locked:
             return {"ok": False, "error": err or "У чернетці є товар не з каталогу"}
+        if not locked.get("size") and fit:
+            locked["size"] = fit
+        if not locked.get("size"):
+            return {
+                "ok": False,
+                "error": f"Немає розміру для {locked.get('name') or 'товару'}",
+                "say": "Спочатку підтверди розмір (зріст/вага або літера), потім оплату.",
+            }
         locked["price"] = await _live_price(locked["product_id"], locked["price"])
-        if locked.get("size"):
-            stock = await inventory.check_stock(locked["product_id"], locked["size"], locked["quantity"])
-            if not stock.get("can_order"):
-                return {
-                    "ok": False,
-                    "error": f"{locked['name']} {locked['size']} зараз не можна замовити",
-                    "say": "Скажи, що цього розміру немає. Оплату не створюй і не вигадуй іншу ціну.",
-                }
+        stock = await inventory.check_stock(locked["product_id"], locked["size"], locked["quantity"])
+        if not stock.get("can_order"):
+            return {
+                "ok": False,
+                "error": f"{locked['name']} {locked['size']} зараз не можна замовити",
+                "say": "Скажи, що цього розміру немає. Оплату не створюй і не вигадуй іншу ціну.",
+            }
         site_items.append(locked)
     draft["items"] = site_items
     payload = {
@@ -783,7 +793,7 @@ async def _tool(name: str, args: dict, conv: dict, inbound_mid: str | None, turn
                     "менеджер", "оператор", "людин", "опт", "гурт", "співпрац", "пошит", "пошив",
                     "дроп", "поверн", "обмін", "брак", "скарг", "скарж", "конфлікт", "негатив",
                     "індивід", "немає даних", "не впевн", "посадк", "самовивіз",
-                    "5xl", "6xl", "поза рядом", "більш", "4xl",
+                    "5xl", "6xl", "поза рядом", "більш",
                 )
             )
             if blocked or not allowed:
@@ -1254,7 +1264,7 @@ _VAGUE_INTEREST = re.compile(
 _POLITE_CLOSE = re.compile(
     r"дякую|спасибі|благодар|гарного\s+(вечор|дня|ранку|тихого)|тихого\s+вечор|"
     r"на\s+все\s+добре|всього\s+добр|все\s+(маєш|добре|ок|супер)|"
-    r"не\s+треба|не\s+потрібн|ні,\s*дякую|^ні$|^нет$",
+    r"не\s+треба|не\s+потрібн|ні,\s*дякую|ні\s+дякую",
     re.I,
 )
 _MEASURE_ONLY = re.compile(
@@ -1298,7 +1308,7 @@ def _needs_product_clarify(text: str, draft: dict, recent_user: list[str]) -> bo
 
 
 async def _try_product_from_context(conv: dict, text: str, draft: dict) -> dict | None:
-    """Якщо в тексті/share/caption/vision є модель — фіксуємо товар, без «штани чи худі?»."""
+    """Якщо в тексті/share є модель — фіксуємо інтерес; items лише після розміру+stock."""
     if draft.get("items"):
         return None
     blob = text or ""
@@ -1313,7 +1323,6 @@ async def _try_product_from_context(conv: dict, text: str, draft: dict) -> dict 
     rows = found.get("products") or []
     if not rows:
         return None
-    # Конкретна модель (WOLFHART / Bravo) важливіша за голу «куртка»
     top = rows[0]
     if len(rows) > 1 and re.search(r"wolf|bravo|delta|alpha|charlie|зулу|softshell", blob, re.I):
         for row in rows:
@@ -1324,34 +1333,25 @@ async def _try_product_from_context(conv: dict, text: str, draft: dict) -> dict 
     size = draft.get("fit_size")
     draft["interest_product_id"] = top.get("product_id")
     draft["interest_product_name"] = top.get("name")
-    items = [{
-        "product_id": top["product_id"],
-        "name": top.get("name"),
-        "price": top.get("price"),
-        "quantity": 1,
-    }]
-    if size:
-        items[0]["size"] = size
-    draft["items"] = items
-    db.save_draft(conv["id"], draft)
-
     name = top.get("name") or "модель"
     price = top.get("price")
     price_bit = f" — {price} грн" if price else ""
-    # Фото обраної моделі — клієнт одразу бачить товар
-    try:
-        await _tool(
-            "send_product_photos",
-            {"product_ids": [int(top["product_id"])], "per_product": 1},
-            conv,
-            None,
-        )
-    except Exception:
-        log.exception("product context photos")
+
+    # Розмір уже є — тоді items + check_stock
     if size:
+        items = [{
+            "product_id": top["product_id"],
+            "name": top.get("name"),
+            "price": top.get("price"),
+            "quantity": 1,
+            "size": size,
+        }]
+        draft["items"] = items
+        db.save_draft(conv["id"], draft)
         await _reply_size_availability(conv, size, draft)
         return {"handled": True}
-    # Хоче замовити / дивиться картку / скинув пост — питаємо зріст
+
+    db.save_draft(conv["id"], draft)
     await _send_customer_message(
         conv,
         (style.PHRASES.get("product_seen") or "Бачу {name}{price}👌 Напишіть зріст і вагу — перевірю розмір і наявність.")
@@ -1501,17 +1501,6 @@ async def _handle_payload_shortcuts(conv: dict, text: str, draft: dict, known_si
             ]
             db.save_draft(conv["id"], draft)
             await _send_customer_message(conv, body)
-            # фото першої моделі — як у fashion-агентів: список + візуал
-            try:
-                first = rows[0]
-                await _tool(
-                    "send_product_photos",
-                    {"product_ids": [int(first["product_id"])], "per_product": 1},
-                    conv,
-                    None,
-                )
-            except Exception:
-                log.exception("cat photos")
             return {"handled": True}
         await _send_customer_message(conv, style.PHRASES["size_ask_fast"])
         return {"handled": True}
@@ -1710,14 +1699,25 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
     if re.search(r"^(так|да|ок|ok|беру|давай|замовляю|хочу|оформлюй)\b", (text or "").strip(), re.I):
         items = draft_now.get("items") or []
         has_contact = bool(draft_now.get("phone") and draft_now.get("name"))
-        if items and has_contact and not draft_now.get("payment_notified"):
+        has_delivery = bool(
+            draft_now.get("delivery_raw") or draft_now.get("city_ref") or draft_now.get("warehouse_ref")
+        )
+        if items and has_contact and has_delivery and not draft_now.get("payment_notified"):
             from . import retail
-            draft_now["order_confirmed"] = True
-            db.save_draft(conv["id"], draft_now)
+            # Якщо ще не підтверджували — спочатку recap; повторне «так» = оплата
+            if not draft_now.get("order_confirmed"):
+                await _send_customer_message(
+                    conv,
+                    retail.order_recap(draft_now),
+                    quick_replies=[
+                        {"title": "Так ✅", "payload": "ORDER_CONFIRM_YES"},
+                        {"title": "Змінити", "payload": "ORDER_CONFIRM_EDIT"},
+                    ],
+                )
+                return {"handled": True}
             await _send_customer_message(
                 conv,
-                f"{retail.order_recap(draft_now)}\n\n"
-                f"{style.PHRASES.get('pay_choose') or 'Оберіть спосіб оплати 👌'}",
+                style.PHRASES.get("pay_choose") or "Оберіть спосіб оплати 👌",
                 buttons=_PAY_BTNS,
             )
             return {"handled": True}
@@ -1807,6 +1807,21 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
             alt=fit_early.get("alt"),
         )
         draft_now = db.get_draft(conv["id"])
+        # Якщо вже обрана модель (пост/interest) — піднімаємо в items з розміром
+        if not (draft_now.get("items") or []) and draft_now.get("interest_product_id"):
+            draft_now["items"] = [{
+                "product_id": draft_now["interest_product_id"],
+                "name": draft_now.get("interest_product_name"),
+                "price": None,
+                "quantity": 1,
+                "size": fit_early["size"],
+            }]
+            # ціна з каталогу
+            prod = db.get_catalog_product(int(draft_now["interest_product_id"]))
+            if prod:
+                draft_now["items"][0]["name"] = prod.get("name") or draft_now["items"][0]["name"]
+                draft_now["items"][0]["price"] = prod.get("price")
+            db.save_draft(conv["id"], draft_now)
         await _reply_size_availability(conv, fit_early["size"], draft_now)
         return {"handled": True}
     if not cfg.openai_api_key:
@@ -1944,6 +1959,7 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
                 already_sent = True
             if tc.function.name == "send_product_photos" and result.get("ok") and result.get("sent"):
                 photos_sent = True
+                already_sent = True  # не дублювати ще один текст після фото
             messages.append({
                 "role": "tool",
                 "tool_call_id": tc.id,

@@ -106,13 +106,20 @@ def enrich_reply(text: str, draft: dict | None = None) -> tuple[str, list[dict],
 
     pay = (draft.get("payment_url") or "").strip()
     pay_in_text = pay and pay in t
-    pay_context = pay and re.search(r"(оплат|рахунок|mono|monobank)", t, re.I)
-    if pay and (pay_in_text or pay_context):
+    # Кнопку Mono лише коли реально шлемо оплату — не через «діє післяплата» у size_ok
+    asking_pay_now = bool(
+        re.search(
+            r"оплатити|посилання\s+на\s+оплат|monobank|повна\s+оплата\s+онлайн|"
+            r"ось\s+повна\s+оплата|\bPAY_FULL\b",
+            t,
+            re.I,
+        )
+    )
+    if pay and (pay_in_text or asking_pay_now):
         if not any(b.get("url") == pay for b in buttons):
             buttons.append({"type": "web_url", "title": "Оплатити 💳", "url": pay})
         if pay_in_text:
             removed.append(pay)
-        # Без окремого QR-повідомлення — воно збиває кнопки в чаті.
 
     for m in _PAY_URL.finditer(t):
         url = m.group(0).rstrip(".,);]")

@@ -9,18 +9,37 @@ from . import knowledge, style
 
 log = logging.getLogger("retail")
 
-# Стадії покупки (як у кращих fashion DM-агентів)
-STAGE_DISCOVER = "discover"       # цікавість / категорія
-STAGE_FIT = "fit"                 # заміри / розмір
-STAGE_PRODUCT = "product"         # конкретна модель
-STAGE_STOCK = "stock"             # підтверджена наявність
-STAGE_CONTACTS = "contacts"       # ПІБ / телефон / НП
-STAGE_CONFIRM = "confirm"         # повтор замовлення
-STAGE_PAY = "pay"                 # вибір оплати
+# Стадії покупки
+STAGE_DISCOVER = "discover"
+STAGE_FIT = "fit"
+STAGE_PRODUCT = "product"
+STAGE_STOCK = "stock"
+STAGE_CONTACTS = "contacts"
+STAGE_CONFIRM = "confirm"
+STAGE_PAY = "pay"
 STAGE_DONE = "done"
 
+# Продуктові інтенти вище FAQ — інакше «скільки йде wolfhart» краде FAQ
 _INTENTS = (
-    ("greeting", re.compile(r"^(привіт|вітаю|добрий\s+(день|вечір|ранок)|hello|hi)\b", re.I)),
+    ("greeting", re.compile(r"^(привіт|вітаю|добрий\s+(день|вечір|ранок)|hello|hi)[!.,\s]*$", re.I)),
+    ("size_help", re.compile(
+        r"підібр\w*\s+розмір|який\s+розмір|size_help|зріст\s+і\s+ваг|"
+        r"допомо(жи|жіть).{0,24}розмір|сітк\w*\s+розмір",
+        re.I,
+    )),
+    ("stock_ask", re.compile(r"є\s+в\s+наявност|чи\s+є\s+(?:розмір|мій)|залишок|(?<!\w)наявн", re.I)),
+    ("photo_ask", re.compile(r"\bфото\b|скинь\s+фото|покажи\s+(?:як|фото)|вигляд\w*\s+на\s+собі", re.I)),
+    ("order_start", re.compile(
+        r"хочу\s+замовити|оформити|беру|куплю|давайте\s+замов|оформлюй",
+        re.I,
+    )),
+    ("compare", re.compile(r"різниц|чим\s+відріз|що\s+краще|порівня|wolf.*bravo|bravo.*wolf", re.I)),
+    ("use_case", re.compile(
+        r"на\s+зиму|зимов\w*|демисезон|на\s+кожн\w*\s+день|для\s+полювання|для\s+рибал|"
+        r"для\s+військ|для\s+стрільб|водонепроник|вітрозахист|"
+        r"утеплен\w*|тепл\w*\s+куртк|тепліш",
+        re.I,
+    )),
     ("faq_delivery", re.compile(
         r"доставк|новою?\s+пошт|укрпошт|ттн|скільки\s+йде|коли\s+прийде|поштомат|"
         r"безкоштовн\w*\s+достав|вартість\s+достав",
@@ -41,26 +60,8 @@ _INTENTS = (
     )),
     ("faq_wholesale", re.compile(r"\bопт\b|гуртом|дропшип|співпрац|пошив", re.I)),
     ("faq_discount", re.compile(r"знижк|акці|промокод|силов", re.I)),
-    ("size_help", re.compile(
-        r"підібр\w*\s+розмір|який\s+розмір|size_help|зріст\s+і\s+ваг|"
-        r"допомо(жи|жіть).{0,24}розмір|сітк\w*\s+розмір",
-        re.I,
-    )),
-    ("stock_ask", re.compile(r"є\s+в\s+наявност|чи\s+є\s+(?:розмір|мій)|залишок|наявн", re.I)),
-    ("photo_ask", re.compile(r"\bфото\b|скинь\s+фото|покажи\s+(?:як|фото)|вигляд\w*\s+на\s+собі", re.I)),
-    ("order_start", re.compile(
-        r"хочу\s+замовити|оформити|беру|куплю|давайте\s+замов|оформлюй",
-        re.I,
-    )),
-    ("compare", re.compile(r"різниц|чим\s+відріз|що\s+краще|порівня|wolf.*bravo|bravo.*wolf", re.I)),
-    ("use_case", re.compile(
-        r"на\s+зиму|зимов|демисезон|на\s+кожний\s+день|для\s+полювання|для\s+рибал|"
-        r"для\s+військ|для\s+стрільб|водонепроник|вітрозахист|тепл",
-        re.I,
-    )),
 )
 
-# Короткі готові відповіді — без LLM, цифри з knowledge
 _FAQ_SNIPPETS: dict[str, str] = {
     "faq_delivery": (
         "Доставляємо Новою поштою (відділення / поштомат / курʼєр) і Укрпоштою. "
@@ -93,15 +94,17 @@ _FAQ_SNIPPETS: dict[str, str] = {
 }
 
 _USE_CASE_HINTS: dict[str, str] = {
-    "зим": "Для зими частіше дивляться утеплені / softshell куртки (WOLFHART, Bravo Softshell). Підкажіть зріст і вагу — підберу розмір 👌",
-    "демисезон": "На демісезон зручні softshell куртки — захист від вітру й легкого дощу. Напишіть зріст і вагу 👌",
+    "зим": "Для зими частіше дивляться softshell / утеплені куртки (WOLFHART, Bravo Softshell). Зріст і вага?",
+    "демисезон": "На демісезон зручні softshell куртки. Напишіть зріст і вагу — підберу розмір 👌",
     "полюв": "Для поля/полювання зручні тактичні штани + softshell. Що першим — штани чи куртку?",
     "рибал": "Для рибалки зручні штани з міцної тканини + вітровка. Штани чи куртку дивимось?",
-    "військ": "Для служби зазвичай штани + куртка softshell. Можу показати 2–3 варіанти — напишіть зріст/вагу або категорію.",
-    "водонепрон": "Водонепроникність залежить від моделі — softshell тримає вітер і мряку. Напишіть модель або «куртка» — підберу.",
-    "вітрозахист": "Вітрозахист — softshell лінійка. Напишіть зріст і вагу, підберу розмір і варіанти 👌",
-    "тепл": "Якщо треба тепліше — дивіться утеплені / softshell куртки. Зріст і вага?",
-    "кожн": "На щодень зручні штани Bravo/Alpha або softshell куртка. Що цікавить — штани, куртка чи худі?",
+    "військ": "Для служби зазвичай штани + softshell. Напишіть зріст/вагу або категорію — покажу 2–3 варіанти.",
+    "водонепрон": "Softshell тримає вітер і мряку. Напишіть модель або «куртка» — підберу.",
+    "вітрозахист": "Вітрозахист — softshell. Зріст і вага — підберу розмір і варіанти 👌",
+    "утепл": "Якщо треба тепліше — softshell / утеплені куртки. Зріст і вага?",
+    "тепліш": "Якщо треба тепліше — softshell / утеплені куртки. Зріст і вага?",
+    "тепл": "Якщо треба тепліше — softshell / утеплені куртки. Зріст і вага?",
+    "кожн": "На щодень зручні штани Bravo/Alpha або softshell. Штани, куртка чи худі?",
 }
 
 _CROSS_SELL = (
@@ -112,7 +115,13 @@ _CROSS_SELL = (
 
 _PRODUCTISH = re.compile(
     r"штани|куртк|худі|кофт|wolf|bravo|delta|alpha|charlie|зулу|softshell|"
-    r"поло|жилет|кітель|cat_",
+    r"поло|жилет|кітель|cat_|вольф",
+    re.I,
+)
+
+_SALES_MIX = re.compile(
+    r"наявн|розмір|зріст|ваг\w*|цін|скільки|грн|фото|замов|бер(у|емо)|куплю|"
+    r"штани|куртк|худі|wolf|bravo|delta|alpha|модель",
     re.I,
 )
 
@@ -128,16 +137,26 @@ def classify_intent(text: str) -> str | None:
 
 
 def is_pure_faq(text: str) -> bool:
-    """FAQ без товарного інтересу — можна відповісти шаблоном."""
+    """FAQ без товарного / sales-міксу — можна відповісти шаблоном."""
     intent = classify_intent(text)
     if not intent or not intent.startswith("faq_"):
         return False
-    # опт / брак / повернення замовлення — менеджеру (handoff), не шаблон
-    if intent in ("faq_wholesale",):
+    if intent == "faq_wholesale":
         return False
-    if _PRODUCTISH.search(text or ""):
+    t = text or ""
+    if _PRODUCTISH.search(t):
         return False
-    if re.search(r"брак|пошкодж|не\s+той\s+товар|хочу\s+повернути\s+замов", text or "", re.I):
+    if re.search(r"брак|пошкодж|не\s+той\s+товар|хочу\s+повернути\s+замов", t, re.I):
+        return False
+    # «Скільки йде доставка і чи є M» — не чистий FAQ
+    if intent == "faq_delivery" and re.search(r"наявн|розмір|\b[msxl]{1,3}\b|зріст|ваг", t, re.I):
+        return False
+    if intent == "faq_payment" and re.search(r"замов|оформ|бер(у|емо)|товар|модель", t, re.I):
+        return False
+    if intent == "faq_discount" and _PRODUCTISH.search(t):
+        return False
+    # Довге повідомлення з кількома темами — краще LLM
+    if len(t) > 160 and _SALES_MIX.search(t):
         return False
     return True
 
@@ -149,7 +168,6 @@ def faq_reply(text: str) -> str | None:
     canned = _FAQ_SNIPPETS.get(intent)
     if canned:
         return canned
-    # fallback з knowledge body (перші 2 речення)
     articles = knowledge.search(text, 1)
     if not articles:
         return None
@@ -162,13 +180,16 @@ def use_case_reply(text: str) -> str | None:
     intent = classify_intent(text)
     if intent != "use_case":
         return None
+    # Не перебивати, якщо вже є модель / замовлення / наявність
+    if _PRODUCTISH.search(text or ""):
+        return None
+    if re.search(r"наявн|цін|скільки|замов|бер(у|емо)|фото", text or "", re.I):
+        return None
     low = (text or "").lower()
     for key, phrase in _USE_CASE_HINTS.items():
         if key in low:
             return phrase
-    return (
-        "Підкажу під задачу 👌 Напишіть зріст і вагу — і чи шукаєте штани, куртку чи худі."
-    )
+    return "Підкажу під задачу 👌 Зріст і вага — і штани, куртка чи худі?"
 
 
 def order_stage(draft: dict | None) -> str:
@@ -177,15 +198,21 @@ def order_stage(draft: dict | None) -> str:
     if d.get("payment_notified") or d.get("payment_status") or d.get("order_thanks_sent"):
         return STAGE_DONE
     items = d.get("items") or []
+    has_sized_item = any(
+        isinstance(it, dict) and it.get("product_id") and it.get("size")
+        for it in items
+    )
     has_contact = bool(d.get("phone") and d.get("name"))
     has_delivery = bool(d.get("delivery_raw") or d.get("city_ref") or d.get("warehouse_ref"))
-    if has_contact and has_delivery and items:
-        return STAGE_PAY if not d.get("order_confirmed") else STAGE_PAY
-    if has_contact and items:
-        return STAGE_CONTACTS if not has_delivery else STAGE_CONFIRM
-    if items and d.get("stock_ok"):
+    if has_sized_item and has_contact and has_delivery:
+        if d.get("order_confirmed"):
+            return STAGE_PAY
+        return STAGE_CONFIRM
+    if has_sized_item and has_contact and not has_delivery:
         return STAGE_CONTACTS
-    if items:
+    if has_sized_item and d.get("stock_ok"):
+        return STAGE_CONTACTS
+    if has_sized_item:
         return STAGE_STOCK
     if d.get("interest_product_id") or d.get("interest_product_name"):
         return STAGE_PRODUCT
@@ -197,7 +224,6 @@ def order_stage(draft: dict | None) -> str:
 
 
 def stage_hint(draft: dict | None) -> str:
-    """Підказка для LLM: що робити далі у воронці."""
     stage = order_stage(draft)
     d = draft or {}
     size = d.get("fit_size")
@@ -205,25 +231,29 @@ def stage_hint(draft: dict | None) -> str:
         return "Замовлення вже в роботі / оплата створена. Коротко підтвердь статус, не проси дані знову."
     if stage == STAGE_PAY:
         return (
-            "Контакти і товар є. НЕ проси зріст. Покажи кнопки PAY_FULL / PAY_COD "
+            "Замовлення підтверджено. НЕ проси зріст. Кнопки PAY_FULL / PAY_COD "
             "або create_payment після вибору."
         )
     if stage == STAGE_CONFIRM:
-        return "Повтори коротко замовлення (модель, розмір, ПІБ, місто) і кнопки Так/Змінити (ORDER_CONFIRM_*)."
+        return (
+            "Є товар, розмір і контакти. Коротко повтори замовлення і кнопки "
+            "Так/Змінити (ORDER_CONFIRM_*). НЕ шли PAY_* поки немає Так."
+        )
     if stage == STAGE_CONTACTS:
         product = ""
         items = d.get("items") or []
         if items and isinstance(items[0], dict):
             product = items[0].get("name") or ""
+            size = items[0].get("size") or size
         bit = f"{product}, розмір {size}" if product and size else (product or size or "товар")
         return f"Товар обрано ({bit}). Проси лише ПІБ, телефон, місто і відділення НП одним повідомленням."
     if stage == STAGE_STOCK:
-        return "Товар у чернетці — перед обіцянкою виклич check_stock. Якщо can_order — проси контакти."
+        return "Товар у чернетці з розміром — перед обіцянкою check_stock. Якщо can_order — проси контакти."
     if stage == STAGE_PRODUCT:
         return (
             f"Клієнт дивиться {d.get('interest_product_name') or 'модель'}. "
             + ("Розмір є — check_stock і далі оформлення. " if size else "Немає розміру — попроси зріст і вагу. ")
-            + "Можна send_product_photos."
+            + "Фото — лише якщо просять або порівнюють."
         )
     if stage == STAGE_FIT:
         return (
@@ -237,7 +267,6 @@ def stage_hint(draft: dict | None) -> str:
 
 
 def order_recap(draft: dict | None) -> str:
-    """Короткий повтор замовлення перед оплатою."""
     d = draft or {}
     items = d.get("items") or []
     lines = ["Перевіримо замовлення:"]
@@ -255,14 +284,12 @@ def order_recap(draft: dict | None) -> str:
         lines.append(f"• Тел: {phone}")
     delivery = (d.get("delivery_raw") or "").strip()
     if delivery:
-        # одне коротке речення з сирого тексту
         lines.append(f"• Доставка: {delivery[:120]}")
-    lines.append("Все вірно? Можемо переходити до оплати 👌")
+    lines.append("Все вірно?")
     return "\n".join(lines)
 
 
 def cross_sell_nudge(draft: dict | None) -> str | None:
-    """Один мʼякий апсел після вибору основного товару (не спамити)."""
     d = draft or {}
     if d.get("cross_sell_offered") or d.get("payment_notified"):
         return None
@@ -291,13 +318,19 @@ def complementary_query(product_name: str) -> str | None:
 
 
 def next_action_buttons(draft: dict | None) -> dict[str, Any]:
-    """Що показати клієнту на поточній стадії."""
     stage = order_stage(draft)
-    if stage in (STAGE_PAY, STAGE_CONFIRM) and (draft or {}).get("items"):
+    if stage == STAGE_PAY and (draft or {}).get("items"):
         return {
             "buttons": [
                 {"type": "postback", "title": "Онлайн оплата", "payload": "PAY_FULL"},
                 {"type": "postback", "title": "Післяплата", "payload": "PAY_COD"},
+            ]
+        }
+    if stage == STAGE_CONFIRM and (draft or {}).get("items"):
+        return {
+            "quick_replies": [
+                {"title": "Так ✅", "payload": "ORDER_CONFIRM_YES"},
+                {"title": "Змінити", "payload": "ORDER_CONFIRM_EDIT"},
             ]
         }
     if stage in (STAGE_DISCOVER, STAGE_FIT) and not (draft or {}).get("items"):
@@ -312,16 +345,23 @@ def greeting_reply(name: str = "Максим") -> str:
     )
 
 
+def should_followup(draft: dict | None) -> bool:
+    """Follow-up лише коли вже був інтерес до замовлення, не на простому browse."""
+    stage = order_stage(draft)
+    return stage in (STAGE_CONTACTS, STAGE_CONFIRM, STAGE_PAY, STAGE_STOCK) or bool(
+        (draft or {}).get("items") or (draft or {}).get("interest_product_id")
+    )
+
+
 def enrich_system_retail_block(draft: dict | None) -> str:
-    """Блок для system: воронка + анти-галюцинації fashion."""
     return (
         "Патерни fashion-retail:\n"
         f"- Стадія воронки: {order_stage(draft)}.\n"
         f"- Далі: {stage_hint(draft)}\n"
-        "- Один фокус на повідомлення: або підбір, або наявність, або оформлення — не все одразу.\n"
-        "- Порівняння моделей: 1–2 відмінності + ціна + чи є розмір клієнта.\n"
-        "- Після вибору одного товару можна мʼяко запропонувати комплект (штани↔куртка), без тиску.\n"
-        "- FAQ (доставка/оплата/повернення) — коротко з бази, без вигаданих цифр.\n"
-        "- Ніколи «є в наявності» без check_stock. Ціни лише з каталогу/інструментів.\n"
-        "- Якщо клієнт скинув пост/фото товару — вважайте модель обраною, не питайте «штани чи худі?»."
+        "- Один фокус на повідомлення: підбір АБО наявність АБО оформлення.\n"
+        "- Порівняння: 1–2 відмінності + ціна + чи є розмір клієнта.\n"
+        "- Фото лише коли просять або порівнюють — не після кожного CAT_*.\n"
+        "- FAQ — коротко з бази. Не вигадуй цифри.\n"
+        "- «Є в наявності» лише після check_stock can_order=true.\n"
+        "- Пост із моделлю = товар обраний; питай зріст/вагу, не «штани чи худі?»."
     )

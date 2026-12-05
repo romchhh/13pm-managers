@@ -260,22 +260,18 @@ def try_order_details_reply(conv: dict, text: str, history: list[dict] | None = 
             "quick_replies": style.PRODUCT_QUICK,
         }
 
-    # Якщо оплату ще не обрано — короткий повтор замовлення + вибір способу
+    # Контакти є — спочатку підтвердження (Так/Змінити), потім оплата
     if not draft.get("payment_notified") and not draft.get("payment_status"):
         from . import retail
-        draft["order_confirmed"] = True
+        draft["order_confirmed"] = False
         db.save_draft(conv["id"], draft)
-        recap = retail.order_recap(draft)
         return {
             "handled": True,
-            "send": (
-                f"{recap}\n\n"
-                "Оберіть оплату — онлайн зараз або післяплата при отриманні на Новій пошті."
-            ),
-            "kind": "order_pay_choice",
-            "buttons": [
-                {"type": "postback", "title": "Онлайн оплата", "payload": "PAY_FULL"},
-                {"type": "postback", "title": "Післяплата", "payload": "PAY_COD"},
+            "send": retail.order_recap(draft),
+            "kind": "order_confirm",
+            "quick_replies": [
+                {"title": "Так ✅", "payload": "ORDER_CONFIRM_YES"},
+                {"title": "Змінити", "payload": "ORDER_CONFIRM_EDIT"},
             ],
         }
 
@@ -324,6 +320,10 @@ def needs_client_followup(conv: dict, history: list[dict] | None = None) -> bool
     last_fu = int(draft.get("followup_sent_at") or 0)
     if last_fu and time.time() - last_fu < FOLLOWUP_COOLDOWN_SEC:
         return False
+    # Не чіпати просто browse / FAQ — лише коли вже був інтерес до товару/замовлення
+    from . import retail
+    if not retail.should_followup(draft):
+        return False
     out_text = (last_out.get("text") or "").strip()
     low = out_text.lower()
     if "дякуємо за ваше замовлення" in low or "накладної" in low:
@@ -355,7 +355,7 @@ def mark_followup_blocked(conv_id: int, reason: str = "") -> None:
 
 def followup_text() -> str:
     return style.PHRASES.get("followup") or (
-        "Підкажіть, вам актуально ще? Можу оформити, щоб сьогодні відправили 🚚"
+        "Підкажіть, чи актуально ще? Можу допомогти з розміром або оформленням 👌"
     )
 
 
