@@ -1231,7 +1231,8 @@ def _wants_size_help(text: str) -> bool:
 
 
 _PRODUCT_MENTION = re.compile(
-    r"браво|alpha|альфа|delta|дельта|куртк|штани|штан|кофт|худі|hoodie|wolf|зулу|charlie|"
+    r"браво|alpha|альфа|delta|дельта|куртк|штани|штан|кофт|худі|hoodie|"
+    r"wolfhart|вольфхарт|wolf|зулу|zulu|charlie|"
     r"softshell|софтшел|поло|жилет|кітель|cat_pants|cat_jacket|cat_hoodie|cat_other",
     re.I,
 )
@@ -1273,9 +1274,11 @@ def _is_polite_close(text: str) -> bool:
 
 def _needs_product_clarify(text: str, draft: dict, recent_user: list[str]) -> bool:
     """True, якщо клієнт хоче купити/дивитись, але модель ще не названа."""
-    if draft.get("items"):
+    if draft.get("items") or draft.get("interest_product_id"):
         return False
-    if _PRODUCT_MENTION.search(text or ""):
+    blob = "\n".join([*(recent_user or []), text or ""])
+    # Картка WOLFHART / «куртка» у цьому або попередньому повідомленні — не питай штани/худі
+    if _PRODUCT_MENTION.search(blob):
         return False
     if _VAGUE_INTEREST.search(text or ""):
         return True
@@ -1283,6 +1286,58 @@ def _needs_product_clarify(text: str, draft: dict, recent_user: list[str]) -> bo
     if draft.get("fit_size") and re.search(r"^(так|да|ок|ok|беру|давай|хочу)\b", (text or "").strip(), re.I):
         return True
     return False
+
+
+async def _try_product_from_context(conv: dict, text: str, draft: dict) -> dict | None:
+    """Якщо в тексті/share є модель (WOLFHART тощо) — фіксуємо товар і ведемо далі, без «штани чи худі?»."""
+    if draft.get("items"):
+        return None
+    if not _PRODUCT_MENTION.search(text or ""):
+        return None
+    # Не перебивати чисті заміри
+    if sizing.parse_measurements(text or "").get("complete") and not re.search(
+        r"куртк|штани|худі|wolf|bravo|delta|alpha|charlie|зулу", text or "", re.I
+    ):
+        return None
+    found = inventory.resolve_products(text or "", limit=3)
+    rows = found.get("products") or []
+    if not rows:
+        return None
+    # Якщо явно куртка/модель — беремо найкращий match
+    top = rows[0]
+    size = draft.get("fit_size")
+    draft["interest_product_id"] = top.get("product_id")
+    draft["interest_product_name"] = top.get("name")
+    items = [{
+        "product_id": top["product_id"],
+        "name": top.get("name"),
+        "price": top.get("price"),
+        "quantity": 1,
+    }]
+    if size:
+        items[0]["size"] = size
+    draft["items"] = items
+    db.save_draft(conv["id"], draft)
+
+    name = top.get("name") or "модель"
+    price = top.get("price")
+    price_bit = f" — {price} грн" if price else ""
+    if size:
+        await _reply_size_availability(conv, size, draft)
+        return {"handled": True}
+    # Хоче замовити / дивитьс картку — питаємо зріст або підтверджуємо модель
+    if _VAGUE_INTEREST.search(text or "") or re.search(r"замов|бер(у|емо)|хочу", text or "", re.I):
+        await _send_customer_message(
+            conv,
+            f"Так, {name}{price_bit}👌 "
+            + (style.PHRASES.get("size_ask") or "Напишіть зріст і вагу — підберу розмір 👌"),
+        )
+        return {"handled": True}
+    await _send_customer_message(
+        conv,
+        f"Бачу {name}{price_bit}👌 Підкажіть зріст і вагу — перевірю розмір і наявність.",
+    )
+    return {"handled": True}
 
 
 def _bot_asked_measurements(history: list[dict]) -> bool:
@@ -1513,6 +1568,16 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
         return {"handled": True}
 
     recent_user = _recent_user_texts(history, text)
+    # Підтягнути назву з вкладення попереднього inbound, якщо в цьому тексті лише «хочу замовити»
+    if not _PRODUCT_MENTION.search(text or ""):
+        for m in reversed(history[-6:]):
+            if m.get("direction") != "in":
+                continue
+            att_ctx = meta.attachment_context(m.get("attachments") or [])
+            blob = f"{m.get('text') or ''}\n{att_ctx}".strip()
+            if _PRODUCT_MENTION.search(blob):
+                text = f"{text}\n{blob}".strip() if text else blob
+                break
     parsed_now = sizing.parse_measurements(text)
     fit_early = sizing.suggest_from_text(*recent_user)
     draft_now = db.get_draft(conv["id"])
@@ -1520,6 +1585,10 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
         (fit_early.get("size") if fit_early.get("ok") and not fit_early.get("out_of_range") else None)
         or draft_now.get("fit_size")
     )
+
+    product_hit = await _try_product_from_context(conv, text, draft_now)
+    if product_hit:
+        return product_hit
 
     payload_hit = await _handle_payload_shortcuts(conv, text, draft_now, known_size)
     if payload_hit:

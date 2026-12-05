@@ -139,6 +139,10 @@ def _inbound_preview(msg: dict | None) -> str:
     if text:
         return text
     atts = msg.get("attachments") or []
+    for a in atts:
+        name = (a.get("name") or a.get("title") or "").strip()
+        if name:
+            return name
     if atts:
         return "клієнт надіслав фото/вкладення"
     return ""

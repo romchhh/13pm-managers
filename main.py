@@ -478,19 +478,22 @@ async def handle_event(ev: dict) -> None:
                     )
         else:
             assist.cancel_timer(fresh["id"])
+        from app import meta as meta_mod
+        att_ctx = meta_mod.attachment_context(ev.get("attachments") or [])
         reply_text = inbound_text
+        if att_ctx and (not reply_text or att_ctx.lower() not in reply_text.lower()):
+            reply_text = f"{reply_text}\n{att_ctx}".strip() if reply_text else att_ctx
         if not reply_text and (fresh.get("mode") == "bot" or assist_ok) and ev.get("attachments"):
-            # Немає vision — чіткий запит текстом замість порожнього LLM-плейсхолдера
+            # Немає title у Meta — тоді просимо текст (vision немає)
             from app import style as style_mod
             reply_text = style_mod.PHRASES.get("attachment_clarify") or (
                 "Бачу вкладення 👌 Напишіть текстом модель або зріст і вагу."
             )
-            # одразу відповімо шаблоном, без LLM
             try:
                 if settings.get("auto_reply_enabled", True):
                     from app.agent import _send_customer_message
                     await _send_customer_message(fresh, reply_text)
-                    reply_text = ""  # вже відповіли
+                    reply_text = ""
             except Exception:
                 log.exception("attachment clarify")
                 reply_text = "клієнт надіслав фото/вкладення"

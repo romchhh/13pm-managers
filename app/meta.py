@@ -59,22 +59,77 @@ def verify_signature(raw_body: bytes, header: str | None) -> bool:
 
 
 def _normalize_attachments(raw: list | None) -> list[dict]:
+    """Зберігає title/url з share/template — без цього бот «не бачить» картку товару з реклами."""
     out = []
     for a in raw or []:
-        typ = (a.get("type") or "file").lower()
-        payload = a.get("payload") or {}
-        url = payload.get("url") or payload.get("fallback_url")
-        if typ == "fallback" and not url:
+        if not isinstance(a, dict):
             continue
-        if typ in ("share", "story_mention") and not url:
-            typ = "file"
-        item = {"type": typ if typ in ("image", "video", "audio", "file") else "file"}
+        typ = (a.get("type") or "file").lower()
+        payload = a.get("payload") if isinstance(a.get("payload"), dict) else {}
+        url = (
+            payload.get("url")
+            or payload.get("fallback_url")
+            or payload.get("target_url")
+            or a.get("url")
+        )
+        title = (
+            payload.get("title")
+            or payload.get("name")
+            or a.get("title")
+            or a.get("name")
+            or ""
+        )
+        # Instagram / Messenger generic template / product share
+        elements = payload.get("elements") if isinstance(payload.get("elements"), list) else []
+        for el in elements[:3]:
+            if not isinstance(el, dict):
+                continue
+            if not title:
+                title = (el.get("title") or el.get("name") or "").strip()
+            if not url:
+                url = el.get("url") or (el.get("default_action") or {}).get("url")
+            if el.get("subtitle") and title and el.get("subtitle") not in title:
+                title = f"{title} {el.get('subtitle')}"
+        product = payload.get("product") if isinstance(payload.get("product"), dict) else {}
+        if product:
+            title = title or (product.get("name") or product.get("title") or "")
+            url = url or product.get("url") or product.get("link")
+        if typ == "fallback" and not url and not title:
+            continue
+        keep_type = typ if typ in ("image", "video", "audio", "file", "share", "template", "ig_reel", "ig_post") else "file"
+        if keep_type in ("share", "template", "ig_reel", "ig_post") and not url and not title:
+            keep_type = "file"
+        item = {"type": keep_type if keep_type in ("image", "video", "audio", "file") else "file"}
         if url:
             item["url"] = url
-        if payload.get("title"):
-            item["name"] = payload["title"]
+        if title:
+            item["name"] = str(title).strip()[:240]
+        # для каталогу / UI
+        if payload.get("price") is not None:
+            item["price"] = payload.get("price")
         out.append(item)
     return out
+
+
+def attachment_context(attachments: list | None) -> str:
+    """Текст із метаданих вкладень (назва товару з реклами/share), без vision."""
+    parts: list[str] = []
+    for a in attachments or []:
+        if not isinstance(a, dict):
+            continue
+        name = (a.get("name") or a.get("title") or "").strip()
+        url = (a.get("url") or "").strip()
+        if name:
+            parts.append(name)
+        # site product links інколи в url
+        if url and ("13pm" in url.lower() or "product" in url.lower() or "catalog" in url.lower()):
+            parts.append(url)
+    # унікальні підряд
+    out: list[str] = []
+    for p in parts:
+        if p and (not out or out[-1] != p):
+            out.append(p)
+    return "\n".join(out)[:800]
 
 
 def parse_webhook(payload: dict) -> list[dict]:
@@ -127,6 +182,13 @@ def parse_webhook(payload: dict) -> list[dict]:
                     if qr_payload and qr_payload not in text:
                         text = f"{text} {qr_payload}".strip() if text else qr_payload
                 attachments = _normalize_attachments(msg.get("attachments"))
+                # Картка товару з ads/share часто без тексту — підтягуємо title в text
+                att_ctx = attachment_context(attachments)
+                if att_ctx:
+                    if not text:
+                        text = att_ctx
+                    elif att_ctx.lower() not in text.lower():
+                        text = f"{text}\n{att_ctx}".strip()
                 if not text and not attachments:
                     continue
                 events.append({
