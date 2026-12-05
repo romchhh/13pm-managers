@@ -218,6 +218,47 @@ def articles() -> list[dict]:
     return db.list_knowledge()
 
 
+_UA_LAT = str.maketrans({
+    "а": "a", "б": "b", "в": "v", "г": "h", "ґ": "g", "д": "d", "е": "e", "є": "ye",
+    "ж": "zh", "з": "z", "и": "y", "і": "i", "ї": "yi", "й": "i", "к": "k", "л": "l",
+    "м": "m", "н": "n", "о": "o", "п": "p", "р": "r", "с": "s", "т": "t", "у": "u",
+    "ф": "f", "х": "kh", "ц": "ts", "ч": "ch", "ш": "sh", "щ": "shch", "ь": "",
+    "ю": "yu", "я": "ya", "ы": "y", "э": "e", "ъ": "",
+})
+
+
+def slugify_id(text: str) -> str:
+    raw = (text or "").strip().lower().translate(_UA_LAT)
+    raw = re.sub(r"[^a-z0-9]+", "-", raw)
+    raw = re.sub(r"-+", "-", raw).strip("-")
+    return (raw or "article")[:64]
+
+
+def save_article(payload: dict) -> dict:
+    ensure()
+    data = dict(payload or {})
+    if not (data.get("id") or "").strip():
+        data["id"] = slugify_id(data.get("title") or "article")
+    return db.save_knowledge_article(data, origin="manual")
+
+
+def delete_article(article_id: str) -> bool:
+    ensure()
+    return db.delete_knowledge(article_id)
+
+
+def topics() -> list[str]:
+    seen = []
+    for a in articles():
+        t = (a.get("topic") or "general").strip()
+        if t and t not in seen:
+            seen.append(t)
+    for t in ("delivery", "payment", "returns", "sizing", "contacts", "about", "wholesale", "order", "discounts", "general"):
+        if t not in seen:
+            seen.append(t)
+    return seen
+
+
 def _forced_ids(text: str) -> list[str]:
     folded = (text or "").lower()
     found = []

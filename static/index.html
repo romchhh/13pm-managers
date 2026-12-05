@@ -146,9 +146,19 @@ button { cursor: pointer; }
   justify-content: space-between;
   gap: 12px;
 }
-.brand { font-size: 1.15rem; font-weight: 700; letter-spacing: 0.02em; white-space: nowrap; }
+.brand {
+  font-size: 1.15rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  text-decoration: none;
+  color: inherit;
+}
 .brand span { color: var(--accent); }
-.nav { display: flex; flex-wrap: wrap; gap: 8px; }
+.nav { display: flex; flex-wrap: wrap; gap: 6px; }
+@media (max-width: 820px) {
+  .nav a { padding: 7px 10px; font-size: 0.86rem; }
+}
 .nav a {
   display: inline-flex;
   align-items: center;
@@ -1107,6 +1117,103 @@ button { cursor: pointer; }
   font-weight: 600;
 }
 
+/* knowledge base */
+.kb-layout {
+  display: grid;
+  gap: 16px;
+}
+@media (min-width: 960px) {
+  .kb-layout { grid-template-columns: minmax(280px, 0.95fr) minmax(0, 1.35fr); align-items: start; }
+}
+.kb-list-panel { display: grid; gap: 12px; }
+.kb-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.kb-toolbar .admin-input { flex: 1; min-width: 140px; }
+.kb-toolbar select.admin-input { flex: 0 0 auto; width: auto; min-width: 140px; }
+.kb-list {
+  display: grid;
+  gap: 8px;
+  max-height: min(68vh, 720px);
+  overflow: auto;
+  padding-right: 2px;
+}
+.kb-item {
+  display: grid;
+  gap: 4px;
+  text-align: left;
+  width: 100%;
+  border: 1px solid var(--line);
+  background: #fff;
+  border-radius: 16px;
+  padding: 12px 14px;
+  transition: border-color 0.15s, background 0.15s;
+}
+.kb-item:hover { border-color: #c8ced6; }
+.kb-item.on {
+  border-color: var(--accent);
+  background: rgba(18, 183, 106, 0.06);
+}
+.kb-item-top {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  align-items: baseline;
+}
+.kb-item-top b { font-size: 0.95rem; letter-spacing: -0.01em; }
+.kb-item-meta { color: var(--muted); font-size: 0.78rem; }
+.kb-item-preview {
+  color: var(--muted-2);
+  font-size: 0.84rem;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.kb-origin {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  background: var(--bg);
+  color: var(--muted-2);
+}
+.kb-origin.manual { background: rgba(18, 183, 106, 0.12); color: #0f7a42; }
+.kb-origin.site { background: rgba(24, 119, 242, 0.1); color: #1877f2; }
+.kb-editor { display: grid; gap: 12px; }
+.kb-editor textarea.field {
+  min-height: 280px;
+  resize: vertical;
+  line-height: 1.5;
+  font-size: 0.95rem;
+}
+.kb-editor-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.kb-editor-actions .ok { margin-right: auto; color: var(--accent-2); font-size: 0.9rem; }
+.kb-empty {
+  padding: 28px 18px;
+  text-align: center;
+  color: var(--muted-2);
+  border: 1px dashed var(--line);
+  border-radius: 16px;
+  background: #fafbfc;
+}
+.btn.danger {
+  background: rgba(180, 35, 24, 0.08);
+  color: var(--danger);
+  border: 1px solid rgba(180, 35, 24, 0.2);
+}
+.btn.danger:hover { background: rgba(180, 35, 24, 0.14); filter: none; }
+
 /* settings dialog */
 dialog {
   border: 1px solid var(--line);
@@ -1166,6 +1273,7 @@ textarea.field { min-height: 70px; resize: vertical; line-height: 1.45; }
       <a class="brand" href="/">13pm <span>Inbox</span></a>
       <nav class="nav" id="mainNav">
         <a href="/" data-view="inbox">Інбокс<span class="nav-badge hidden" id="inboxBadge">0</span></a>
+        <a href="/knowledge" data-view="knowledge">База знань</a>
         <a href="/analytics" data-view="analytics">Аналітика</a>
         <a href="/connection" data-view="connection">Підключення</a>
       </nav>
@@ -1238,6 +1346,7 @@ textarea.field { min-height: 70px; resize: vertical; line-height: 1.45; }
     </div>
 
     <div id="viewAnalytics" class="dash hidden"></div>
+    <div id="viewKnowledge" class="dash hidden"></div>
     <div id="viewConnection" class="dash hidden"></div>
   </div>
 </div>
@@ -1259,6 +1368,7 @@ const state = {
   notifEnabled: localStorage.getItem('inbox_notif') === '1',
   baseTitle: '13pm Inbox',
   titleFlash: null,
+  knowledge: { articles: [], topics: [], q: '', topic: '', activeId: null, toast: null },
 };
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
@@ -1392,6 +1502,7 @@ function pageFromPath() {
   const p = location.pathname.replace(/\/+$/, '') || '/';
   if (p === '/analytics') return 'analytics';
   if (p === '/connection') return 'connection';
+  if (p === '/knowledge') return 'knowledge';
   return 'inbox';
 }
 function setView(view) {
@@ -1399,14 +1510,17 @@ function setView(view) {
   document.querySelectorAll('#mainNav a').forEach(a => a.classList.toggle('on', a.dataset.view === view));
   $('#viewInbox').classList.toggle('hidden', view !== 'inbox');
   $('#viewAnalytics').classList.toggle('hidden', view !== 'analytics');
+  $('#viewKnowledge').classList.toggle('hidden', view !== 'knowledge');
   $('#viewConnection').classList.toggle('hidden', view !== 'connection');
   document.title = ({
     inbox: '13pm Inbox',
     analytics: 'Аналітика — 13pm Inbox',
+    knowledge: 'База знань — 13pm Inbox',
     connection: 'Підключення — 13pm Inbox',
   })[view] || '13pm Inbox';
   if (view === 'analytics') loadAnalytics();
   if (view === 'connection') loadConnection();
+  if (view === 'knowledge') loadKnowledge();
 }
 
 /* ---------- login ---------- */
@@ -2151,8 +2265,11 @@ function connectSSE() {
         if (state.active && d.conversation_id === state.active.id) refreshActive().catch(() => {});
       } else if (state.view === 'analytics') {
         loadAnalytics().catch(() => {});
+      } else if (state.view === 'knowledge' || state.view === 'connection') {
+        if (d.type === 'message' && d.direction === 'in') {
+          api('/conversations').then(updateInboxBadge).catch(() => {});
+        }
       } else if (d.type === 'message' && d.direction === 'in') {
-        // на інших сторінках теж оновимо бейдж
         api('/conversations').then(updateInboxBadge).catch(() => {});
       }
     }, 150);
@@ -2163,6 +2280,233 @@ setInterval(() => {
   if ($('#app').classList.contains('hidden')) return;
   if (state.view === 'inbox') refreshList().catch(() => {});
 }, 30000);
+
+/* ---------- knowledge ---------- */
+const ORIGIN_LABEL = { manual: 'ручна', site: 'сайт', static: 'базова' };
+
+function kbActive() {
+  const id = state.knowledge.activeId;
+  return (state.knowledge.articles || []).find(a => a.id === id) || null;
+}
+
+async function loadKnowledge() {
+  const kb = state.knowledge;
+  const qs = new URLSearchParams();
+  if (kb.q) qs.set('q', kb.q);
+  if (kb.topic) qs.set('topic', kb.topic);
+  const data = await api('/knowledge' + (qs.toString() ? '?' + qs : ''));
+  kb.articles = data.articles || [];
+  kb.topics = data.topics || [];
+  if (kb.activeId && !kb.articles.some(a => a.id === kb.activeId)) {
+    kb.activeId = kb.articles[0]?.id || null;
+  }
+  if (!kb.activeId && kb.articles.length) kb.activeId = kb.articles[0].id;
+  renderKnowledge();
+}
+
+function renderKnowledge() {
+  const kb = state.knowledge;
+  const active = kbActive();
+  const toast = kb.toast
+    ? `<div class="conn-toast ${kb.toast.type}">${esc(kb.toast.text)}</div>`
+    : '';
+  const topics = [`<option value="">Усі теми</option>`]
+    .concat((kb.topics || []).map(t =>
+      `<option value="${esc(t)}" ${kb.topic === t ? 'selected' : ''}>${esc(t)}</option>`
+    )).join('');
+
+  const list = (kb.articles || []).map(a => {
+    const on = a.id === kb.activeId ? 'on' : '';
+    const preview = (a.body || '').replace(/\s+/g, ' ').slice(0, 120);
+    const when = a.updated_at
+      ? new Date(a.updated_at * 1000).toLocaleDateString('uk-UA', { day: '2-digit', month: '2-digit' })
+      : '';
+    return `<button type="button" class="kb-item ${on}" data-kb-id="${esc(a.id)}">
+      <div class="kb-item-top">
+        <b>${esc(a.title || a.id)}</b>
+        <span class="kb-origin ${esc(a.origin || '')}">${esc(ORIGIN_LABEL[a.origin] || a.origin || '')}</span>
+      </div>
+      <div class="kb-item-meta">${esc(a.topic || 'general')}${when ? ' · ' + when : ''}</div>
+      <div class="kb-item-preview">${esc(preview)}</div>
+    </button>`;
+  }).join('') || `<div class="kb-empty">Нічого не знайдено. Додайте статтю або скиньте фільтр.</div>`;
+
+  const editor = active ? `
+    <div class="panel kb-editor">
+      <h2>${esc(active.title || 'Стаття')}</h2>
+      <div class="conn-form-row conn-form-row-2">
+        <div class="admin-field" style="margin:0">
+          <label for="kbId">ID (латиниця)</label>
+          <input class="admin-input" id="kbId" value="${esc(active.id || '')}" ${active._new ? '' : 'readonly'}>
+        </div>
+        <div class="admin-field" style="margin:0">
+          <label for="kbTopic">Тема</label>
+          <input class="admin-input" id="kbTopic" list="kbTopicList" value="${esc(active.topic || 'general')}">
+          <datalist id="kbTopicList">${(kb.topics || []).map(t => `<option value="${esc(t)}">`).join('')}</datalist>
+        </div>
+      </div>
+      <div class="admin-field" style="margin:0">
+        <label for="kbTitle">Заголовок</label>
+        <input class="admin-input" id="kbTitle" value="${esc(active.title || '')}">
+      </div>
+      <div class="admin-field" style="margin:0">
+        <label for="kbTags">Теги (через кому)</label>
+        <input class="admin-input" id="kbTags" value="${esc((active.tags || []).join(', '))}">
+      </div>
+      <div class="admin-field" style="margin:0">
+        <label for="kbBody">Текст для бота</label>
+        <textarea class="field" id="kbBody">${esc(active.body || '')}</textarea>
+        <div class="hint-inline">Бот бере факти звідси для доставки, оплати, повернення тощо. Після збереження origin стане «ручна» і синк з сайту не перезапише.</div>
+      </div>
+      <div class="kb-editor-actions">
+        <span class="ok" id="kbOk"></span>
+        <button type="button" class="admin-btn" id="kbSave">Зберегти</button>
+        <button type="button" class="btn ghost" id="kbDup">Копія</button>
+        <button type="button" class="btn danger" id="kbDelete">Видалити</button>
+      </div>
+    </div>` : `
+    <div class="panel kb-empty">Оберіть статтю зліва або створіть нову.</div>`;
+
+  $('#viewKnowledge').innerHTML = `
+    <h1 class="dash-title">База знань</h1>
+    <p class="dash-lead">Факти, з яких відповідає AI-менеджер: доставка, оплата, повернення, розміри, контакти. Можна правити й додавати свої статті.</p>
+    ${toast}
+    <div class="kb-layout">
+      <div class="panel kb-list-panel">
+        <div class="kb-toolbar">
+          <input class="admin-input" id="kbSearch" placeholder="Пошук…" value="${esc(kb.q || '')}">
+          <select class="admin-input" id="kbTopicFilter">${topics}</select>
+          <button type="button" class="admin-btn" id="kbNew">+ Нова</button>
+          <button type="button" class="btn ghost" id="kbRefresh" title="Підтягнути з 13pm.com.ua">↻ Сайт</button>
+        </div>
+        <div class="kb-list">${list}</div>
+      </div>
+      ${editor}
+    </div>`;
+}
+
+function kbBlank() {
+  return {
+    id: '',
+    topic: state.knowledge.topic || 'general',
+    title: '',
+    tags: [],
+    body: '',
+    origin: 'manual',
+    _new: true,
+  };
+}
+
+$('#viewKnowledge').addEventListener('click', async e => {
+  const item = e.target.closest('[data-kb-id]');
+  if (item) {
+    state.knowledge.activeId = item.dataset.kbId;
+    state.knowledge.toast = null;
+    renderKnowledge();
+    return;
+  }
+  if (e.target.closest('#kbNew')) {
+    const blank = kbBlank();
+    blank.id = 'new-' + Date.now().toString(36);
+    blank.title = 'Нова стаття';
+    blank.body = '';
+    state.knowledge.articles = [blank, ...state.knowledge.articles.filter(a => !a._new)];
+    state.knowledge.activeId = blank.id;
+    state.knowledge.toast = null;
+    renderKnowledge();
+    return;
+  }
+  if (e.target.closest('#kbRefresh')) {
+    try {
+      const r = await api('/knowledge/refresh', { method: 'POST' });
+      state.knowledge.toast = r.ok
+        ? { type: 'ok', text: 'Оновлено з сайту: ' + ((r.updated || []).join(', ') || 'без змін') }
+        : { type: 'err', text: r.error || 'Не вдалось оновити' };
+      await loadKnowledge();
+    } catch (err) {
+      if (err.message !== 'auth') {
+        state.knowledge.toast = { type: 'err', text: err.message };
+        renderKnowledge();
+      }
+    }
+    return;
+  }
+  if (e.target.closest('#kbDup') && kbActive()) {
+    const src = kbActive();
+    const copy = {
+      ...src,
+      id: (src.id || 'article') + '-copy',
+      title: (src.title || '') + ' (копія)',
+      origin: 'manual',
+      _new: true,
+    };
+    state.knowledge.articles = [copy, ...state.knowledge.articles.filter(a => !a._new)];
+    state.knowledge.activeId = copy.id;
+    renderKnowledge();
+    return;
+  }
+  if (e.target.closest('#kbDelete') && kbActive()) {
+    const a = kbActive();
+    if (a._new) {
+      state.knowledge.articles = state.knowledge.articles.filter(x => x.id !== a.id);
+      state.knowledge.activeId = state.knowledge.articles[0]?.id || null;
+      renderKnowledge();
+      return;
+    }
+    if (!confirm('Видалити статтю «' + (a.title || a.id) + '»?')) return;
+    try {
+      await api('/knowledge/' + encodeURIComponent(a.id), { method: 'DELETE' });
+      state.knowledge.activeId = null;
+      state.knowledge.toast = { type: 'ok', text: 'Видалено' };
+      await loadKnowledge();
+    } catch (err) {
+      if (err.message !== 'auth') {
+        const ok = $('#kbOk');
+        if (ok) ok.textContent = 'Помилка: ' + err.message;
+      }
+    }
+    return;
+  }
+  if (e.target.closest('#kbSave')) {
+    const idEl = $('#kbId'), titleEl = $('#kbTitle'), bodyEl = $('#kbBody');
+    if (!titleEl || !bodyEl) return;
+    let idVal = (idEl?.value || '').trim();
+    if (/^new-/.test(idVal)) idVal = '';
+    const payload = {
+      id: idVal || undefined,
+      topic: ($('#kbTopic')?.value || 'general').trim(),
+      title: titleEl.value.trim(),
+      tags: ($('#kbTags')?.value || '').split(',').map(s => s.trim()).filter(Boolean),
+      body: bodyEl.value.trim(),
+    };
+    const ok = $('#kbOk');
+    try {
+      const r = await api('/knowledge', { method: 'PUT', body: payload });
+      state.knowledge.activeId = r.article?.id || payload.id;
+      state.knowledge.toast = { type: 'ok', text: 'Збережено' };
+      if (ok) ok.textContent = 'Збережено ✓';
+      await loadKnowledge();
+    } catch (err) {
+      if (err.message !== 'auth' && ok) ok.textContent = 'Помилка: ' + err.message;
+    }
+  }
+});
+
+$('#viewKnowledge').addEventListener('input', e => {
+  if (e.target.id === 'kbSearch') {
+    clearTimeout(state.knowledge._searchT);
+    state.knowledge._searchT = setTimeout(() => {
+      state.knowledge.q = e.target.value.trim();
+      loadKnowledge().catch(() => {});
+    }, 220);
+  }
+});
+$('#viewKnowledge').addEventListener('change', e => {
+  if (e.target.id === 'kbTopicFilter') {
+    state.knowledge.topic = e.target.value;
+    loadKnowledge().catch(() => {});
+  }
+});
 
 /* ---------- settings ---------- */
 const rulesToText = rules => rules.map(r => r.keywords.join(', ') + ' => ' + r.reply).join('\n');

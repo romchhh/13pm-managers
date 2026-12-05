@@ -1078,13 +1078,15 @@ def list_knowledge() -> list[dict]:
 
 
 def upsert_knowledge(articles: list[dict], origin: str = "static") -> int:
-    """Статичні статті не затирають текст, який уже підтягнуто з сайту."""
+    """static/site не затирають ручні правки (origin=manual). static не затирає site."""
     current = {a["id"]: a for a in list_knowledge()}
     ts = now()
     written = 0
     with conn() as c:
         for article in articles:
             prev = current.get(article["id"])
+            if prev and prev.get("origin") == "manual" and origin in ("static", "site"):
+                continue
             if prev and prev.get("origin") == "site" and origin == "static":
                 continue
             c.execute(
@@ -1105,6 +1107,39 @@ def upsert_knowledge(articles: list[dict], origin: str = "static") -> int:
             written += 1
         _rebuild_knowledge_fts(c)
     return written
+
+
+def save_knowledge_article(article: dict, *, origin: str = "manual") -> dict:
+    """Створити або оновити одну статтю (ручне редагування з адмінки)."""
+    aid = (article.get("id") or "").strip()
+    title = (article.get("title") or "").strip()
+    body = (article.get("body") or "").strip()
+    if not aid or not title or not body:
+        raise ValueError("Потрібні id, title і body")
+    tags = article.get("tags") or []
+    if isinstance(tags, str):
+        tags = [t.strip() for t in tags.split(",") if t.strip()]
+    topic = (article.get("topic") or "general").strip() or "general"
+    upsert_knowledge([{
+        "id": aid,
+        "topic": topic,
+        "title": title,
+        "tags": tags,
+        "body": body,
+    }], origin=origin)
+    return get_knowledge(aid) or {}
+
+
+def delete_knowledge(article_id: str) -> bool:
+    aid = (article_id or "").strip()
+    if not aid:
+        return False
+    with conn() as c:
+        cur = c.execute("DELETE FROM knowledge_articles WHERE id=?", (aid,))
+        if cur.rowcount:
+            _rebuild_knowledge_fts(c)
+            return True
+    return False
 
 
 def _rebuild_knowledge_fts(c: sqlite3.Connection) -> None:

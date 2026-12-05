@@ -1016,6 +1016,76 @@ async def oauth_callback(request: Request):
     return resp
 
 
+# ---------- база знань ----------
+
+class KnowledgeBody(BaseModel):
+    id: str | None = None
+    topic: str = "general"
+    title: str
+    tags: list[str] | str = []
+    body: str
+
+
+@app.get("/api/knowledge")
+async def api_knowledge_list(q: str = "", topic: str = "", _: None = Depends(require_auth)):
+    from app import knowledge
+    knowledge.ensure()
+    items = knowledge.articles()
+    topic = (topic or "").strip().lower()
+    q = (q or "").strip().lower()
+    if topic:
+        items = [a for a in items if (a.get("topic") or "").lower() == topic]
+    if q:
+        items = [
+            a for a in items
+            if q in (a.get("title") or "").lower()
+            or q in (a.get("body") or "").lower()
+            or q in " ".join(a.get("tags") or []).lower()
+            or q in (a.get("id") or "").lower()
+        ]
+    return {
+        "ok": True,
+        "articles": items,
+        "topics": knowledge.topics(),
+        "count": len(items),
+    }
+
+
+@app.get("/api/knowledge/{article_id}")
+async def api_knowledge_get(article_id: str, _: None = Depends(require_auth)):
+    from app import knowledge
+    knowledge.ensure()
+    item = db.get_knowledge(article_id)
+    if not item:
+        raise HTTPException(404, "Статтю не знайдено")
+    return item
+
+
+@app.put("/api/knowledge")
+async def api_knowledge_put(body: KnowledgeBody, _: None = Depends(require_auth)):
+    from app import knowledge
+    try:
+        saved = knowledge.save_article(body.model_dump())
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    return {"ok": True, "article": saved}
+
+
+@app.delete("/api/knowledge/{article_id}")
+async def api_knowledge_delete(article_id: str, _: None = Depends(require_auth)):
+    from app import knowledge
+    if not knowledge.delete_article(article_id):
+        raise HTTPException(404, "Статтю не знайдено")
+    return {"ok": True}
+
+
+@app.post("/api/knowledge/refresh")
+async def api_knowledge_refresh(_: None = Depends(require_auth)):
+    from app import knowledge
+    result = await knowledge.refresh_from_site()
+    return result
+
+
 @app.get("/api/settings")
 async def get_settings(_: None = Depends(require_auth)):
     return db.get_settings()
@@ -1077,6 +1147,11 @@ async def analytics_page():
 
 @app.get("/connection")
 async def connection_page():
+    return _admin_page()
+
+
+@app.get("/knowledge")
+async def knowledge_page():
     return _admin_page()
 
 
