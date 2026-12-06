@@ -1086,6 +1086,56 @@ async def api_knowledge_refresh(_: None = Depends(require_auth)):
     return result
 
 
+class SizeChartBody(BaseModel):
+    id: str | None = None
+    model: str
+    title: str | None = None
+    category: str = "general"
+    aliases: list[str] | str = []
+    sizes: list[str] | str = "S,M,L,XL,2XL,3XL,4XL"
+    rows: list[dict] = []
+    notes: str = "Значення в см."
+
+
+@app.get("/api/size-charts")
+async def api_size_charts_list(_: None = Depends(require_auth)):
+    from app import size_charts
+    charts = size_charts.list_charts()
+    return {"ok": True, "charts": charts, "count": len(charts)}
+
+
+@app.put("/api/size-charts")
+async def api_size_charts_put(body: SizeChartBody, _: None = Depends(require_auth)):
+    from app import knowledge, size_charts
+    try:
+        chart = size_charts.build_from_form(body.model_dump())
+        article = size_charts.chart_to_article(chart)
+        saved = knowledge.save_article(article)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    return {"ok": True, "article": saved, "chart": chart}
+
+
+@app.get("/api/size-charts/template")
+async def api_size_charts_template(_: None = Depends(require_auth)):
+    return {
+        "ok": True,
+        "template": {
+            "model": "",
+            "category": "куртка",
+            "aliases": "",
+            "sizes": "S,M,L,XL,2XL,3XL,4XL",
+            "notes": "Значення в см.",
+            "rows": [
+                {"label": "напівобхват грудей [A]", "values": "0,0,0,0,0,0,0"},
+                {"label": "довжина рукава [B]", "values": "0,0,0,0,0,0,0"},
+                {"label": "довжина по спині [C]", "values": "0,0,0,0,0,0,0"},
+            ],
+        },
+        "categories": ["куртка", "штани", "худі", "general"],
+    }
+
+
 @app.get("/api/settings")
 async def get_settings(_: None = Depends(require_auth)):
     return db.get_settings()

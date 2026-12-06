@@ -361,6 +361,11 @@ def message_hints(text: str, draft: dict | None = None) -> str | None:
                 "Не пиши «немає інформації», якщо resolve_products щось знайшов."
             )
             break
+    if re.search(r"сітк|розмірн|напівобхват|обхват\s+груд|обхват\s+пояс|стегн|довжина\s+рукава|довжина\s+кроку", t):
+        hints.append(
+            "Клієнт просить розмірну сітку/обхвати в см. Виклич lookup_size_chart(query=модель). "
+            "Не вигадуй сантиметри. Якщо моделі немає в базі — скажи прямо."
+        )
     if re.search(r"різниц|чим\s+відріз|порівня|що\s+краще|wolf.*bravo|bravo.*wolf", t):
         hints.append(
             "Порівняння моделей: resolve_products по кожній назві, 1–2 відмінності, ціни, "

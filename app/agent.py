@@ -149,6 +149,7 @@ SYSTEM = """Тебе звати {name}. Ти менеджер {shop} ({site}) в
 - Посилання і вибір — send_customer_message. Після нього в цьому ході більше нічого не пиши. До 3 кнопок, title до 20 символів.
 - Якщо даєш розміри, остання quick reply: «Підібрати мій розмір», payload SIZE_HELP.
 - suggest_size — коли є нові заміри. Літеру сам не вигадуй. check_stock по моделі; find_products_by_size якщо моделі немає.
+- Сітка в см (обхвати) — lookup_size_chart за моделлю (WOLFHART, Zulu, Olive, Charlie, Alpha Softshell…). Не вигадуй таблицю.
 - can_order=false — не обіцяй. Перед save_draft завжди check_stock. Розміри — списком, не «від S до XL».
 - Замовлення: товар + розмір → save_draft → контакти → повтор → PAY_* → create_payment лише після вибору.
 - Якщо клієнт уже надіслав ПІБ/телефон/місто/відділення — не мовчи: або вибір оплати, або підтвердження.
@@ -387,6 +388,25 @@ TOOLS = [
             "parameters": {
                 "type": "object",
                 "properties": {"query": {"type": "string"}},
+                "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "lookup_size_chart",
+            "description": (
+                "Розмірна сітка в см для моделі 13pm (WOLFHART, Zulu, Olive, Charlie, Alpha Softshell, штани). "
+                "Викликай коли клієнт просить сітку, обхвати, довжину рукава/кроку. "
+                "Можна передати size, щоб показати лише один розмір."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "Назва моделі або товар"},
+                    "size": {"type": "string", "description": "Опційно: S–4XL / XXL"},
+                },
                 "required": ["query"],
             },
         },
@@ -905,6 +925,29 @@ async def _tool(name: str, args: dict, conv: dict, inbound_mid: str | None, turn
                 args.get("query"),
                 12,
             )
+        if name == "lookup_size_chart":
+            from . import size_charts
+            q = (args.get("query") or "").strip()
+            size = (args.get("size") or "").strip() or None
+            if not size:
+                size = (db.get_draft(conv_id).get("fit_size") or None)
+            chart = size_charts.find_chart(q)
+            if not chart:
+                return {
+                    "ok": False,
+                    "error": "Сітки для цієї моделі в базі немає",
+                    "say": "Скажи, що сітки саме для цієї назви немає, або уточни модель (WOLFHART / Zulu / Olive / Charlie / Alpha Softshell / штани).",
+                    "available": [c.get("model") for c in size_charts.list_charts()],
+                }
+            text = size_charts.format_chart_for_client(chart, size)
+            return {
+                "ok": True,
+                "model": chart.get("model"),
+                "size": size,
+                "chart_id": chart.get("id"),
+                "text": text,
+                "say": "Відповідай майже дослівно полем text. Не вигадуй інші см.",
+            }
         if name == "suggest_size":
             height = args.get("height_cm")
             weight = args.get("weight_kg")
@@ -950,12 +993,22 @@ async def _tool(name: str, args: dict, conv: dict, inbound_mid: str | None, turn
         if name in ("search_knowledge", "search_catalog"):
             return knowledge.lookup(args.get("query") or "")
         if name == "product_details":
+            from . import size_charts
             pid = int(args["product_id"])
             local = db.get_catalog_product(pid) or {}
             view = {k: v for k, v in local.items() if k != "images"}
             view["photos"] = len(local.get("images") or [])
             view["sizes_in_stock"] = inventory.enrich_product_card(local)["sizes_in_stock"] if local else []
             view["cite"] = "Називай лише ці поля. Не додавай щільність, підклад і заміри, якщо їх тут немає."
+            chart = size_charts.find_chart(local.get("name") or "")
+            if chart:
+                view["size_chart"] = {
+                    "id": chart.get("id"),
+                    "model": chart.get("model"),
+                    "preview": size_charts.format_chart_for_client(
+                        chart, (db.get_draft(conv_id).get("fit_size") or None)
+                    ),
+                }
             remote = await shop.product_details(pid)
             if isinstance(remote, dict) and remote.get("ok"):
                 prod = remote.get("product") if isinstance(remote.get("product"), dict) else {}

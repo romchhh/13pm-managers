@@ -141,16 +141,17 @@ _ARTICLES: list[dict] = [
         "title": "Підбір розміру",
         "tags": ["розмір", "зріст", "вага", "талія", "стегна", "посадка", "сітка"],
         "body": (
-            "Окремої таблиці в сантиметрах немає — не вигадуй обхвати в см. "
-            "Менеджери 13pm підбирають так: спочатку зріст і вага (або український розмір 46–60), "
-            "потім перевірка наявності на моделі через check_stock / suggest_size. "
+            "Базовий підбір літери: зріст + вага (або UA 46–60), далі check_stock / suggest_size. "
             "Орієнтовно за вагою: до 70 кг → S, 71–78 → M, 79–87 → L, 88–96 → XL, "
             "97–107 → 2XL, 108–113 → 3XL, 114–120 → 4XL. "
             "Якщо зріст від 185 см і вага від 98 кг — на великих розмірах часто +1 крок (наприклад 186/100 → 3XL). "
             "Понад 120 кг або UA 62+ — поза рядом, макс зараз 4XL (~60), запропонуй передати менеджеру. "
             "UA: 46→S, 48→M, 50→L, 52→XL, 54→2XL, 56→3XL, 58–60→4XL. "
-            "Якщо клієнт каже, що в стегнах тісно або посадка особлива — уточни обхват / звичний розмір або передай менеджеру. "
-            "Наявність літери на конкретній моделі бери лише з інструментів."
+            "Обхвати в см бери лише зі статей topic=size_chart (WOLFHART, Zulu, Olive, Charlie, Alpha Softshell, штани тактичні) "
+            "або інструмента lookup_size_chart — не вигадуй таблицю. "
+            "Якщо клієнт питає сітку / обхват грудей / пояс / стегна — покажи рядки з відповідної сітки. "
+            "Якщо в стегнах тісно або посадка особлива — звірь із сіткою або передай менеджеру. "
+            "Наявність літери на моделі — лише з check_stock."
         ),
     },
     {
@@ -210,7 +211,13 @@ _ARTICLES: list[dict] = [
 
 def ensure() -> int:
     db.init_db()
-    return db.upsert_knowledge(_ARTICLES, origin="static")
+    n = db.upsert_knowledge(_ARTICLES, origin="static")
+    try:
+        from . import size_charts
+        n += size_charts.ensure_seed()
+    except Exception:
+        pass
+    return n
 
 
 def articles() -> list[dict]:
@@ -253,7 +260,7 @@ def topics() -> list[str]:
         t = (a.get("topic") or "general").strip()
         if t and t not in seen:
             seen.append(t)
-    for t in ("delivery", "payment", "returns", "sizing", "contacts", "about", "wholesale", "order", "discounts", "general"):
+    for t in ("delivery", "payment", "returns", "sizing", "size_chart", "contacts", "about", "wholesale", "order", "discounts", "general"):
         if t not in seen:
             seen.append(t)
     return seen
@@ -268,6 +275,13 @@ def _forced_ids(text: str) -> list[str]:
     return found
 
 
+_SIZE_CHART_ASK = re.compile(
+    r"сітк|розмірн|напівобхват|обхват\s+груд|обхват\s+пояс|стегн|плеч|"
+    r"довжина\s+рукава|довжина\s+кроку|в\s+см\b",
+    re.I,
+)
+
+
 def search(query: str, limit: int = 3) -> list[dict]:
     """Повертає статті за змістом питання, найрелевантніші спочатку."""
     items = articles()
@@ -276,6 +290,7 @@ def search(query: str, limit: int = 3) -> list[dict]:
     scored: list[tuple[int, dict]] = []
     forced = set(_forced_ids(query))
     fts_hits = set(db.search_knowledge_ids(query, 12))
+    wants_chart = bool(_SIZE_CHART_ASK.search(query or ""))
     for item in items:
         hay_title = (item.get("title") or "").lower()
         hay_tags = " ".join(item.get("tags") or []).lower()
@@ -283,6 +298,8 @@ def search(query: str, limit: int = 3) -> list[dict]:
         score = 12 if item["id"] in forced else 0
         if item["id"] in fts_hits:
             score += 5
+        if wants_chart and (item.get("topic") or "") == "size_chart":
+            score += 8
         for token in tokens:
             if token in hay_title or token in hay_tags:
                 score += 4
@@ -290,6 +307,15 @@ def search(query: str, limit: int = 3) -> list[dict]:
                 score += 1
         if score >= 4 or item["id"] in forced:
             scored.append((score, item))
+    # Якщо питають сітку по моделі — підмішати точний chart
+    if wants_chart or any(t in (query or "").lower() for t in ("wolf", "zulu", "зулу", "charlie", "olive", "alpha")):
+        try:
+            from . import size_charts
+            hit = size_charts.find_chart(query or "")
+            if hit and hit.get("id") in by_id:
+                scored.append((30, by_id[hit["id"]]))
+        except Exception:
+            pass
     scored.sort(key=lambda pair: (-pair[0], pair[1]["id"]))
     out = []
     seen = set()

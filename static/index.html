@@ -1213,6 +1213,24 @@ button { cursor: pointer; }
   border: 1px solid rgba(180, 35, 24, 0.2);
 }
 .btn.danger:hover { background: rgba(180, 35, 24, 0.14); filter: none; }
+.kb-chart-rows { display: grid; gap: 8px; }
+.kb-chart-row {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: 1.2fr 1.8fr auto;
+  align-items: end;
+}
+@media (max-width: 720px) {
+  .kb-chart-row { grid-template-columns: 1fr; }
+}
+.kb-chart-hint {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(18, 183, 106, 0.08);
+  color: var(--muted-2);
+  font-size: 0.86rem;
+}
 
 /* settings dialog */
 dialog {
@@ -1368,7 +1386,7 @@ const state = {
   notifEnabled: localStorage.getItem('inbox_notif') === '1',
   baseTitle: '13pm Inbox',
   titleFlash: null,
-  knowledge: { articles: [], topics: [], q: '', topic: '', activeId: null, toast: null },
+  knowledge: { articles: [], topics: [], q: '', topic: '', activeId: null, toast: null, mode: 'article', chartDraft: null },
 };
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
@@ -2367,21 +2385,90 @@ function renderKnowledge() {
     </div>` : `
     <div class="panel kb-empty">Оберіть статтю зліва або створіть нову.</div>`;
 
+  const chartMode = kb.mode === 'chart';
+  const chartEditor = chartMode ? renderChartEditor(kb.chartDraft) : '';
+
   $('#viewKnowledge').innerHTML = `
     <h1 class="dash-title">База знань</h1>
-    <p class="dash-lead">Факти, з яких відповідає AI-менеджер: доставка, оплата, повернення, розміри, контакти. Можна правити й додавати свої статті.</p>
+    <p class="dash-lead">Факти для AI-менеджера: доставка, оплата, повернення, контакти й <b>розмірні сітки</b> в см. Можна правити статті та додавати нові сітки.</p>
     ${toast}
     <div class="kb-layout">
       <div class="panel kb-list-panel">
         <div class="kb-toolbar">
           <input class="admin-input" id="kbSearch" placeholder="Пошук…" value="${esc(kb.q || '')}">
           <select class="admin-input" id="kbTopicFilter">${topics}</select>
-          <button type="button" class="admin-btn" id="kbNew">+ Нова</button>
+          <button type="button" class="admin-btn" id="kbNew">+ Стаття</button>
+          <button type="button" class="admin-btn" id="kbNewChart">+ Сітка</button>
           <button type="button" class="btn ghost" id="kbRefresh" title="Підтягнути з 13pm.com.ua">↻ Сайт</button>
         </div>
         <div class="kb-list">${list}</div>
       </div>
-      ${editor}
+      ${chartMode ? chartEditor : editor}
+    </div>`;
+}
+
+function renderChartEditor(draft) {
+  const d = draft || {};
+  const rows = (d.rows && d.rows.length) ? d.rows : [
+    { label: 'напівобхват грудей [A]', values: '' },
+    { label: 'довжина рукава [B]', values: '' },
+    { label: 'довжина по спині [C]', values: '' },
+  ];
+  const rowHtml = rows.map((r, i) => `
+    <div class="kb-chart-row" data-chart-row="${i}">
+      <div class="admin-field" style="margin:0">
+        <label>Параметр</label>
+        <input class="admin-input chart-label" value="${esc(r.label || '')}" placeholder="напівобхват грудей [A]">
+      </div>
+      <div class="admin-field" style="margin:0">
+        <label>Значення по розмірах (через кому)</label>
+        <input class="admin-input chart-values" value="${esc(Array.isArray(r.values) ? r.values.join(',') : (r.values || ''))}" placeholder="59,61,64,66,68,70,72">
+      </div>
+      <button type="button" class="btn ghost chart-row-del" title="Прибрати рядок">✕</button>
+    </div>`).join('');
+  return `
+    <div class="panel kb-editor">
+      <h2>Нова розмірна сітка</h2>
+      <p class="kb-chart-hint">Заповніть модель і таблицю в см — бот зможе відповідати на «яка сітка на WOLFHART?» і показувати обхвати. Після збереження зʼявиться в темі <b>size_chart</b>.</p>
+      <div class="conn-form-row conn-form-row-2">
+        <div class="admin-field" style="margin:0">
+          <label for="scModel">Модель *</label>
+          <input class="admin-input" id="scModel" value="${esc(d.model || '')}" placeholder="WOLFHART">
+        </div>
+        <div class="admin-field" style="margin:0">
+          <label for="scCategory">Категорія</label>
+          <select class="admin-input" id="scCategory">
+            ${['куртка','штани','худі','general'].map(c =>
+              `<option value="${c}" ${(d.category||'куртка')===c?'selected':''}>${c}</option>`).join('')}
+          </select>
+        </div>
+      </div>
+      <div class="admin-field" style="margin:0">
+        <label for="scTitle">Заголовок</label>
+        <input class="admin-input" id="scTitle" value="${esc(d.title || '')}" placeholder="Розмірна сітка — …">
+      </div>
+      <div class="admin-field" style="margin:0">
+        <label for="scAliases">Аліаси для пошуку (через кому)</label>
+        <input class="admin-input" id="scAliases" value="${esc(d.aliases || '')}" placeholder="wolfhart, вольфхарт, wolf">
+      </div>
+      <div class="admin-field" style="margin:0">
+        <label for="scSizes">Розміри (колонки)</label>
+        <input class="admin-input" id="scSizes" value="${esc(d.sizes || 'S,M,L,XL,2XL,3XL,4XL')}">
+      </div>
+      <div class="admin-field" style="margin:0">
+        <label>Параметри сітки</label>
+        <div class="kb-chart-rows" id="scRows">${rowHtml}</div>
+        <button type="button" class="btn ghost" id="scAddRow" style="margin-top:8px">+ Параметр</button>
+      </div>
+      <div class="admin-field" style="margin:0">
+        <label for="scNotes">Примітки</label>
+        <input class="admin-input" id="scNotes" value="${esc(d.notes || 'Значення в см.')}">
+      </div>
+      <div class="kb-editor-actions">
+        <span class="ok" id="kbOk"></span>
+        <button type="button" class="btn ghost" id="scCancel">Скасувати</button>
+        <button type="button" class="admin-btn" id="scSave">Зберегти сітку</button>
+      </div>
     </div>`;
 }
 
@@ -2397,10 +2484,28 @@ function kbBlank() {
   };
 }
 
+function collectChartDraftFromDom() {
+  const rows = [...document.querySelectorAll('#scRows [data-chart-row]')].map(row => ({
+    label: row.querySelector('.chart-label')?.value || '',
+    values: row.querySelector('.chart-values')?.value || '',
+  }));
+  return {
+    model: $('#scModel')?.value || '',
+    category: $('#scCategory')?.value || 'куртка',
+    title: $('#scTitle')?.value || '',
+    aliases: $('#scAliases')?.value || '',
+    sizes: $('#scSizes')?.value || 'S,M,L,XL,2XL,3XL,4XL',
+    notes: $('#scNotes')?.value || 'Значення в см.',
+    rows,
+  };
+}
+
 $('#viewKnowledge').addEventListener('click', async e => {
   const item = e.target.closest('[data-kb-id]');
   if (item) {
     state.knowledge.activeId = item.dataset.kbId;
+    state.knowledge.mode = 'article';
+    state.knowledge.chartDraft = null;
     state.knowledge.toast = null;
     renderKnowledge();
     return;
@@ -2410,10 +2515,70 @@ $('#viewKnowledge').addEventListener('click', async e => {
     blank.id = 'new-' + Date.now().toString(36);
     blank.title = 'Нова стаття';
     blank.body = '';
+    state.knowledge.mode = 'article';
+    state.knowledge.chartDraft = null;
     state.knowledge.articles = [blank, ...state.knowledge.articles.filter(a => !a._new)];
     state.knowledge.activeId = blank.id;
     state.knowledge.toast = null;
     renderKnowledge();
+    return;
+  }
+  if (e.target.closest('#kbNewChart')) {
+    state.knowledge.mode = 'chart';
+    state.knowledge.chartDraft = {
+      model: '',
+      category: 'куртка',
+      title: '',
+      aliases: '',
+      sizes: 'S,M,L,XL,2XL,3XL,4XL',
+      notes: 'Значення в см.',
+      rows: [
+        { label: 'напівобхват грудей [A]', values: '' },
+        { label: 'довжина рукава [B]', values: '' },
+        { label: 'довжина по спині [C]', values: '' },
+      ],
+    };
+    state.knowledge.toast = null;
+    renderKnowledge();
+    return;
+  }
+  if (e.target.closest('#scCancel')) {
+    state.knowledge.mode = 'article';
+    state.knowledge.chartDraft = null;
+    renderKnowledge();
+    return;
+  }
+  if (e.target.closest('#scAddRow')) {
+    state.knowledge.chartDraft = collectChartDraftFromDom();
+    state.knowledge.chartDraft.rows.push({ label: '', values: '' });
+    renderKnowledge();
+    return;
+  }
+  if (e.target.closest('.chart-row-del')) {
+    const row = e.target.closest('[data-chart-row]');
+    const idx = Number(row?.dataset.chartRow);
+    state.knowledge.chartDraft = collectChartDraftFromDom();
+    state.knowledge.chartDraft.rows = state.knowledge.chartDraft.rows.filter((_, i) => i !== idx);
+    if (!state.knowledge.chartDraft.rows.length) {
+      state.knowledge.chartDraft.rows = [{ label: '', values: '' }];
+    }
+    renderKnowledge();
+    return;
+  }
+  if (e.target.closest('#scSave')) {
+    const draft = collectChartDraftFromDom();
+    const ok = $('#kbOk');
+    try {
+      const r = await api('/size-charts', { method: 'PUT', body: draft });
+      state.knowledge.mode = 'article';
+      state.knowledge.chartDraft = null;
+      state.knowledge.activeId = r.article?.id || null;
+      state.knowledge.topic = 'size_chart';
+      state.knowledge.toast = { type: 'ok', text: 'Сітку збережено' };
+      await loadKnowledge();
+    } catch (err) {
+      if (err.message !== 'auth' && ok) ok.textContent = 'Помилка: ' + err.message;
+    }
     return;
   }
   if (e.target.closest('#kbRefresh')) {
