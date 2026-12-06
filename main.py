@@ -613,8 +613,9 @@ async def auto_reply(conv: dict, text: str, settings: dict) -> None:
             is_first=db.count_out(conv["id"]) == 0, last_bot_ts=db.last_bot_ts(conv["id"]), history=history,
         )
     if reply:
-        from app import messaging
+        from app import guardrails, messaging
         plain = reply if isinstance(reply, str) else (reply.get("text") or "")
+        plain = guardrails.finalize_output(plain or "")
         extra_btns = [] if isinstance(reply, str) else (reply.get("buttons") or [])
         extra_qr = [] if isinstance(reply, str) else (reply.get("quick_replies") or [])
         text, buttons, qr = messaging.enrich_reply(plain, db.get_draft(conv["id"]))
@@ -883,6 +884,9 @@ class AgentSettings(BaseModel):
     frequency_penalty: float = 0.2
     memory_messages: int = 8
     memory_enabled: bool = True
+    max_tool_loops: int = 6
+    input_guardrails: bool = True
+    stage_tool_filter: bool = True
 
 
 class SettingsBody(BaseModel):

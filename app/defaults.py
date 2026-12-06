@@ -13,6 +13,10 @@ DEFAULT_SETTINGS = {
         "frequency_penalty": 0.2,
         "memory_messages": 12,
         "memory_enabled": True,
+        # Канон: workflow + обмежений tool-loop (OpenAI/Anthropic)
+        "max_tool_loops": 6,
+        "input_guardrails": True,
+        "stage_tool_filter": True,
     },
     "channels": {
         "facebook": {

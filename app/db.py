@@ -86,6 +86,18 @@ CREATE TABLE IF NOT EXISTS agent_memory (
     until_id INTEGER NOT NULL DEFAULT 0,
     updated_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS agent_turns (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    conversation_id INTEGER NOT NULL,
+    model TEXT NOT NULL DEFAULT '',
+    loops INTEGER NOT NULL DEFAULT 0,
+    tools_json TEXT NOT NULL DEFAULT '[]',
+    guardrail TEXT NOT NULL DEFAULT '',
+    prompt_version TEXT NOT NULL DEFAULT '',
+    latency_ms INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_agent_turns_conv ON agent_turns(conversation_id, created_at DESC);
 CREATE TABLE IF NOT EXISTS catalog_sync (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     synced_at INTEGER NOT NULL DEFAULT 0,
@@ -1223,4 +1235,31 @@ def save_agent_memory(conversation_id: int, summary: str, until_id: int) -> None
             " ON CONFLICT(conversation_id) DO UPDATE SET summary=excluded.summary,"
             " until_id=excluded.until_id, updated_at=excluded.updated_at",
             (conversation_id, (summary or "")[:800], int(until_id or 0), now()),
+        )
+
+
+def log_agent_turn(
+    conversation_id: int,
+    *,
+    model: str = "",
+    loops: int = 0,
+    tools: list | None = None,
+    guardrail: str = "",
+    prompt_version: str = "",
+    latency_ms: int = 0,
+) -> None:
+    with conn() as c:
+        c.execute(
+            "INSERT INTO agent_turns(conversation_id, model, loops, tools_json, guardrail, "
+            "prompt_version, latency_ms, created_at) VALUES(?,?,?,?,?,?,?,?)",
+            (
+                conversation_id,
+                (model or "")[:80],
+                int(loops or 0),
+                json.dumps(list(tools or []), ensure_ascii=False)[:2000],
+                (guardrail or "")[:120],
+                (prompt_version or "")[:40],
+                int(latency_ms or 0),
+                now(),
+            ),
         )

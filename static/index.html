@@ -2694,6 +2694,9 @@ function renderSettings() {
     <label class="l">Frequency penalty<small>Вище — менше повторів слів.</small><input class="field" id="sFreq" type="number" min="-2" max="2" step="0.1" value="${+(s.agent || {}).frequency_penalty ?? 0.2}"></label>
     <label class="l">Пам'ять, останніх повідомлень<input class="field" id="sMem" type="number" min="4" max="24" step="1" value="${+(s.agent || {}).memory_messages || 8}"></label>
     <label class="toggle"><input type="checkbox" id="sMemOn" ${(s.agent || {}).memory_enabled !== false ? 'checked' : ''}> Стискати старішу переписку в пам'ять</label>
+    <label class="l">Макс. кроків tool-loop<small>Канон агента: 4–8. Після ліміту — fallback.</small><input class="field" id="sLoops" type="number" min="2" max="10" step="1" value="${+(s.agent || {}).max_tool_loops || 6}"></label>
+    <label class="toggle"><input type="checkbox" id="sGuardIn" ${(s.agent || {}).input_guardrails !== false ? 'checked' : ''}> Guardrails на вхід (anti-injection / довжина)</label>
+    <label class="toggle"><input type="checkbox" id="sToolStage" ${(s.agent || {}).stage_tool_filter !== false ? 'checked' : ''}> Фільтр інструментів за стадією воронки</label>
     <div class="seg" id="sTabs" style="justify-self:start">
       <button data-t="facebook" class="${state.tab === 'facebook' ? 'on' : ''}">${chIcon('facebook')} Facebook</button>
       <button data-t="instagram" class="${state.tab === 'instagram' ? 'on' : ''}">${chIcon('instagram')} Instagram</button>
@@ -2721,6 +2724,9 @@ function collectTab() {
     frequency_penalty: Math.min(2, Math.max(-2, parseFloat($('#sFreq').value || '0.2'))),
     memory_messages: Math.min(24, Math.max(4, parseInt($('#sMem').value || '8', 10))),
     memory_enabled: $('#sMemOn').checked,
+    max_tool_loops: Math.min(10, Math.max(2, parseInt($('#sLoops').value || '6', 10))),
+    input_guardrails: $('#sGuardIn').checked,
+    stage_tool_filter: $('#sToolStage').checked,
   };
 }
 $('#btnSettings').addEventListener('click', async () => {

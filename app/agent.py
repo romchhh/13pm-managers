@@ -6,7 +6,7 @@ import logging
 import re
 import time
 
-from . import catalog, crm, db, handoff, inventory, knowledge, messaging, meta, nova, shop, sizing, style
+from . import agent_tools, catalog, crm, db, guardrails, handoff, inventory, knowledge, messaging, meta, nova, prompts, shop, sizing, style
 from .config import cfg
 
 log = logging.getLogger("agent")
@@ -88,6 +88,7 @@ async def _send_customer_message(
     from . import automation
 
     fresh = db.get_conversation(conv["id"]) or conv
+    text = guardrails.finalize_output(text or "")
     # Антидубль: Meta Ads / попередній бот уже питали зріст або оплату
     probe = text or ""
     if buttons:
@@ -145,45 +146,6 @@ async def _send_customer_message(
     return {"ok": True, "text": body, "buttons": btns, "quick_replies": qr, "message_id": msg["id"] if msg else None}
 
 
-SYSTEM = """Тебе звати {name}. Ти менеджер {shop} ({site}) в Instagram і Facebook.
-
-{voice}
-
-Факти тільки з блоку цього ходу: «Перевірені факти», контекст бази, чернетка, воронка і відповіді інструментів. Цифри зі старих повідомлень не джерело. Немає цифри — не називай її. Не змішуй ціну, тканину і колір різних моделей. Таблицю в сантиметрах не вигадуй.
-
-Воронка продажу одягу (один крок за раз):
-1) інтерес / категорія → 2) зріст+вага → fit_size → 3) модель → 4) check_stock → 5) ПІБ/телефон/місто/відділення НП → 6) короткий повтор → 7) PAY_FULL / PAY_COD.
-Не стрибай через кроки. Не проси контакти, поки немає товару і розміру з can_order.
-
-Контекст розміру:
-- У чернетці fit_size / height_cm / weight_kg — розмір УЖЕ підібраний. НЕ питай зріст і вагу знову.
-- На SIZE_HELP без замірів — попроси зріст і вагу. Якщо заміри вже були — одразу літера з say / fit_size.
-- Оформлення: якщо розмір і товар відомі — проси ПІБ, телефон, місто і відділення НП. Не «зріст, вагу і місто».
-
-Каталог і фото:
-- Якщо неясно, який одяг цікавить (немає моделі в повідомленні й у чернетці items) — спочатку уточни: штани / куртка / худі (кнопки CAT_*). Не оформлюй і не save_draft без товару.
-- Пост/фото з назвою моделі = товар уже обраний — не питай «штани чи худі?».
-- CAT_* / «штани/куртка/худі» — find_products_by_size(fit_size) + check_stock на 2–3 позиції, або resolve_products.
-- Порівняння: 1–2 відмінності + ціна + чи є розмір клієнта + одне питання.
-- Фото лише send_product_photos (підпис «Назва — ціна»). Після sent — різниця й «яка цікавить?».
-- Після одного товару в чернетці можна мʼяко запропонувати комплект (штани↔куртка), без тиску.
-- «Скинув фото» тільки якщо ok і sent не порожній.
-
-Інструменти:
-- react один раз на живе повідомлення клієнта.
-- Посилання і вибір — send_customer_message. Після нього в цьому ході більше нічого не пиши. До 3 кнопок, title до 20 символів.
-- Якщо даєш розміри, остання quick reply: «Підібрати мій розмір», payload SIZE_HELP.
-- suggest_size — коли є нові заміри. Літеру сам не вигадуй. check_stock по моделі; find_products_by_size якщо моделі немає.
-- Сітка в см (обхвати) — lookup_size_chart за моделлю (WOLFHART, Zulu, Olive, Charlie, Alpha Softshell…). Не вигадуй таблицю.
-- can_order=false — не обіцяй. Перед save_draft завжди check_stock. Розміри — списком, не «від S до XL».
-- Замовлення: товар + розмір → save_draft → контакти → повтор → PAY_* → create_payment лише після вибору.
-- Якщо клієнт уже надіслав ПІБ/телефон/місто/відділення — не мовчи: або вибір оплати, або підтвердження.
-- handoff_human: людина, опт, скарга, брак, повернення товару, розмір >4XL, нестандартна посадка. Не через збій оплати, «дякую», FAQ «як повернути», «на яку модель».
-- FAQ доставка/оплата/графік — коротко з бази, без вигаданих цифр.
-- Не по темі магазину не розгортай.
-"""
-
-
 def agent_params() -> dict:
     """Параметри генерації з налаштувань. Межі не дають зіпсувати виклик моделі."""
     raw = db.get_settings().get("agent") or {}
@@ -214,16 +176,20 @@ def agent_params() -> dict:
         "frequency_penalty": num("frequency_penalty", 0.2, -2, 2),
         "memory_messages": integ("memory_messages", 12, 4, 28),
         "memory_enabled": bool(raw.get("memory_enabled", True)),
+        "max_tool_loops": integ("max_tool_loops", 6, 2, 10),
+        "input_guardrails": bool(raw.get("input_guardrails", True)),
+        "stage_tool_filter": bool(raw.get("stage_tool_filter", True)),
     }
 
 
 def system_prompt(params: dict) -> str:
-    return SYSTEM.format(
+    body = prompts.SYSTEM.format(
         name=params["name"],
         shop=cfg.business_name,
         site=cfg.site_url,
         voice=style.system_voice_block(),
     )
+    return f"{body}\n{prompts.policy_footer()}"
 
 
 async def _refresh_memory(client, params: dict, conv_id: int, history: list[dict]) -> str:
@@ -810,6 +776,9 @@ def _payment_choice(text: str) -> str | None:
 async def _tool(name: str, args: dict, conv: dict, inbound_mid: str | None, turn: dict | None = None) -> dict:
     conv_id = conv["id"]
     try:
+        blocked = guardrails.check_tool_allowed(name, args or {}, db.get_draft(conv_id))
+        if blocked:
+            return blocked
         if name == "react":
             try:
                 applied = await meta.send_reaction(
@@ -1675,7 +1644,17 @@ async def _handle_payload_shortcuts(conv: dict, text: str, draft: dict, known_si
 
 
 async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | None = None) -> str | None:
-    from . import assist, retail
+    from . import assist, humanize, retail
+
+    draft_early = db.get_draft(conv["id"])
+    redirect = humanize.off_topic_redirect(text, history, draft_early)
+    if redirect:
+        await _send_customer_message(conv, redirect, quick_replies=style.PRODUCT_QUICK)
+        return {"handled": True}
+    ack = humanize.trivial_ack_reply(text, draft_early)
+    if ack and retail.classify_intent(text) not in ("order_start", "size_help", "stock_ask"):
+        await _send_customer_message(conv, ack)
+        return {"handled": True}
 
     # Дані для відправки (ПІБ/телефон/місто/відділення) — база, і вночі теж.
     order_hit = assist.try_order_details_reply(conv, text, history)
@@ -1828,6 +1807,10 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
         # Meta Ads / page уже попросили зріст — мовчимо, інакше подвійне «напишіть зріст».
         from . import automation
         if automation.recently_asked_measurements(history) or draft_now.get("meta_asked_size"):
+            if humanize.should_repeat_icebreaker_nudge(history, text) and not db.has_recent_outbound(
+                conv["id"], 180,
+            ):
+                await _send_customer_message(conv, style.PHRASES["waiting_measures"])
             return {"handled": True}
         await _send_customer_message(conv, style.PHRASES["size_ask_fast"])
         return {"handled": True}
@@ -1911,6 +1894,17 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
     from openai import AsyncOpenAI
     client = AsyncOpenAI(api_key=cfg.openai_api_key)
     params = agent_params()
+    gr_reason = guardrails.input_blocked(text, enabled=params["input_guardrails"])
+    if gr_reason:
+        await _send_customer_message(conv, guardrails.input_fallback_message(gr_reason))
+        db.log_agent_turn(
+            conv["id"],
+            guardrail=gr_reason,
+            prompt_version=prompts.PROMPT_VERSION,
+        )
+        return {"handled": True}
+    turn_started = time.time()
+    tools_used: list[str] = []
     messages = [{"role": "system", "content": system_prompt(params)}]
     window = params["memory_messages"]
     if params["memory_enabled"]:
@@ -1991,15 +1985,30 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
                 + ". Виклич suggest_size, щоб зберегти в чернетку, або одразу check_stock."
             ),
         })
+    messages.append({"role": "system", "content": humanize.llm_human_hints(draft, history)})
 
     already_sent = False
     photos_sent = False
     turn = {"sent": False, "user_text": text}
-    for _ in range(6):
+    stage = retail.order_stage(draft)
+    active_tools = (
+        agent_tools.select_tools(stage, TOOLS)
+        if params["stage_tool_filter"]
+        else TOOLS
+    )
+    messages.append({
+        "role": "system",
+        "content": f"Стадія {stage}: доступні інструменти цього ходу — "
+        f"{', '.join((t.get('function') or {}).get('name') for t in active_tools)}.",
+    })
+    max_loops = params["max_tool_loops"]
+    loop_count = 0
+    for _ in range(max_loops):
+        loop_count += 1
         resp = await client.chat.completions.create(
             model=params["model"],
             messages=messages,
-            tools=TOOLS,
+            tools=active_tools,
             temperature=params["temperature"],
             top_p=params["top_p"],
             max_tokens=params["max_tokens"],
@@ -2013,7 +2022,28 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
             cleaned = await _scrub(
                 client, _plain(msg.content or ""), allowed_prices, allowed_pct, photos_sent, params["model"],
             )
-            return cleaned or None
+            cleaned = guardrails.finalize_output(cleaned)
+            if cleaned:
+                await _send_customer_message(conv, cleaned)
+            db.log_agent_turn(
+                conv["id"],
+                model=params["model"],
+                loops=loop_count,
+                tools=tools_used,
+                prompt_version=prompts.PROMPT_VERSION,
+                latency_ms=int((time.time() - turn_started) * 1000),
+            )
+            log.info(
+                "agent turn %s",
+                guardrails.summarize_turn(
+                    model=params["model"],
+                    loops=loop_count,
+                    tools_used=tools_used,
+                    guardrail=None,
+                    prompt_version=prompts.PROMPT_VERSION,
+                ),
+            )
+            return {"handled": True}
         messages.append({
             "role": "assistant",
             "content": msg.content or "",
@@ -2031,7 +2061,9 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
                 args = json.loads(tc.function.arguments or "{}")
             except ValueError:
                 args = {}
-            result = await _tool(tc.function.name, args, conv, inbound_mid, turn)
+            tool_name = tc.function.name
+            tools_used.append(tool_name)
+            result = await _tool(tool_name, args, conv, inbound_mid, turn)
             blob = _trim(result)
             allowed_prices |= _money(blob)
             allowed_pct |= _percents(blob)
@@ -2048,5 +2080,22 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
                 "content": blob,
             })
     if already_sent:
+        db.log_agent_turn(
+            conv["id"],
+            model=params["model"],
+            loops=loop_count,
+            tools=tools_used,
+            prompt_version=prompts.PROMPT_VERSION,
+            latency_ms=int((time.time() - turn_started) * 1000),
+        )
         return {"handled": True}
+    db.log_agent_turn(
+        conv["id"],
+        model=params["model"],
+        loops=loop_count,
+        tools=tools_used,
+        guardrail="loop_exhausted",
+        prompt_version=prompts.PROMPT_VERSION,
+        latency_ms=int((time.time() - turn_started) * 1000),
+    )
     return "Зараз не можу завершити відповідь. Напишіть, будь ласка, ще раз коротко, що потрібно."

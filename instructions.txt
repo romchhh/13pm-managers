@@ -1,5 +1,11 @@
 AI-бот для Instagram та Facebook — 13pm
 
+Технічна реалізація агента (канон OpenAI/Anthropic → код): docs/AGENT_CANON.md
+Версія system prompt: app/prompts.py (PROMPT_VERSION).
+
+Примітка про тон: у цьому документі для бренду часто «Ви»; у Facebook/Instagram DM
+рантайм використовує app/style.py («ваш/вам») — ближче до живих менеджерів.
+
 1. Тон комунікації
 
 • Мова спілкування — українська.
