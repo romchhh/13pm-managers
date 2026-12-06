@@ -85,10 +85,27 @@ async def _send_customer_message(
     quick_replies: list[dict] | None = None,
     drop_on_fail: bool = False,
 ) -> dict:
+    from . import automation
+
     fresh = db.get_conversation(conv["id"]) or conv
+    # Антидубль: Meta Ads / попередній бот уже питали зріст або оплату
+    probe = text or ""
+    if buttons:
+        for b in buttons:
+            if str(b.get("payload") or "") in ("PAY_FULL", "PAY_COD"):
+                probe += " спосіб оплати PAY_FULL"
+                break
+    if automation.should_skip_duplicate_cta(fresh["id"], probe):
+        log.info("skip duplicate CTA conv=%s: %s", fresh["id"], (text or "")[:80])
+        return {"ok": True, "skipped": True, "reason": "duplicate_cta"}
     body, btns, qr = messaging.enrich_reply(text, db.get_draft(conv["id"]))
     btns = messaging.normalize_buttons((btns or []) + list(buttons or []))[:3]
     qr = messaging.normalize_quick_replies((qr or []) + list(quick_replies or []))[:13]
+    # Якщо enrich додав PAY_* — теж не дублювати
+    if any(str(b.get("payload") or "") in ("PAY_FULL", "PAY_COD") for b in btns):
+        if automation.should_skip_duplicate_cta(fresh["id"], body + " PAY_FULL"):
+            log.info("skip duplicate pay buttons conv=%s", fresh["id"])
+            return {"ok": True, "skipped": True, "reason": "duplicate_pay"}
     att = []
     ia = messaging.interactive_attachment(btns, qr)
     if ia:
@@ -97,6 +114,14 @@ async def _send_customer_message(
         conv["id"], "out", "bot", body or "",
         status="pending", attachments=att,
     )
+    # Після постановки в чергу — прапорець у draft для наступних ходів
+    if any(str(b.get("payload") or "") in ("PAY_FULL", "PAY_COD") for b in btns):
+        try:
+            d = db.get_draft(fresh["id"])
+            d["payment_choice_sent"] = True
+            db.save_draft(fresh["id"], d)
+        except Exception:
+            pass
     try:
         mid = await meta.send_rich_message(
             fresh["channel"], fresh["external_id"], body or "",
@@ -1570,10 +1595,13 @@ async def _handle_payload_shortcuts(conv: dict, text: str, draft: dict, known_si
 
     # Підтвердження замовлення
     if "ORDER_CONFIRM_YES" in up:
-        from . import retail
+        from . import automation, retail
         draft_c = db.get_draft(conv["id"])
         draft_c["order_confirmed"] = True
         db.save_draft(conv["id"], draft_c)
+        hist = db.list_messages(conv["id"], limit=12)
+        if automation.recently_offered_pay(hist) or draft_c.get("meta_asked_pay"):
+            return {"handled": True}
         recap = retail.order_recap(draft_c)
         await _send_customer_message(
             conv,
@@ -1756,7 +1784,9 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
             draft_now.get("delivery_raw") or draft_now.get("city_ref") or draft_now.get("warehouse_ref")
         )
         if items and has_contact and has_delivery and not draft_now.get("payment_notified"):
-            from . import retail
+            from . import automation, retail
+            if automation.recently_offered_pay(history) or draft_now.get("meta_asked_pay"):
+                return {"handled": True}
             # Якщо ще не підтверджували — спочатку recap; повторне «так» = оплата
             if not draft_now.get("order_confirmed"):
                 await _send_customer_message(
@@ -1795,10 +1825,9 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
         if known_size:
             await _reply_size_availability(conv, known_size, draft_now)
             return {"handled": True}
-        # Meta Ads FAQ уже попросив зріст/вагу — не мовчимо, коротко нагадуємо.
+        # Meta Ads / page уже попросили зріст — мовчимо, інакше подвійне «напишіть зріст».
         from . import automation
-        if automation.recently_asked_measurements(history):
-            await _send_customer_message(conv, style.PHRASES["size_ask_wait"])
+        if automation.recently_asked_measurements(history) or draft_now.get("meta_asked_size"):
             return {"handled": True}
         await _send_customer_message(conv, style.PHRASES["size_ask_fast"])
         return {"handled": True}

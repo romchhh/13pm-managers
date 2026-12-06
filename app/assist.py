@@ -262,7 +262,12 @@ def try_order_details_reply(conv: dict, text: str, history: list[dict] | None = 
 
     # Контакти є — спочатку підтвердження (Так/Змінити), потім оплата
     if not draft.get("payment_notified") and not draft.get("payment_status"):
-        from . import retail
+        from . import automation, retail
+        # Meta commerce уже запропонувала оплату — не дублюємо recap+кнопки
+        if draft.get("meta_asked_pay") or automation.recently_offered_pay(history):
+            draft["order_confirmed"] = True
+            db.save_draft(conv["id"], draft)
+            return {"handled": True, "already": True, "kind": "pay_already"}
         draft["order_confirmed"] = False
         db.save_draft(conv["id"], draft)
         return {

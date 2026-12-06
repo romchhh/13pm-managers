@@ -494,19 +494,38 @@ async def handle_event(ev: dict) -> None:
             except Exception:
                 log.exception("media enrich conv=%s", fresh.get("id"))
         if not reply_text and (fresh.get("mode") == "bot" or assist_ok) and atts:
-            # Лише якщо ні caption, ні vision не дали сигнал — просимо текстом
-            from app import style as style_mod
-            clarify = style_mod.PHRASES.get("attachment_clarify") or (
-                "Бачу вкладення 👌 Напишіть текстом модель або зріст і вагу."
-            )
-            try:
-                if settings.get("auto_reply_enabled", True):
-                    from app.agent import _send_customer_message
-                    await _send_customer_message(fresh, clarify)
-                    reply_text = ""
-            except Exception:
-                log.exception("attachment clarify")
-                reply_text = "клієнт надіслав фото/вкладення"
+            # Якщо Meta Ads уже назвала модель у привітанні — не питай «яка модель».
+            from app import automation, style as style_mod
+            draft = db.get_draft(fresh["id"])
+            recent = db.list_messages(fresh["id"], limit=8)
+            known = bool(draft.get("interest_product_id") or draft.get("interest_product_name"))
+            if not known:
+                for m in reversed(recent):
+                    body = (m.get("text") or "")
+                    if m.get("direction") == "out" and automation.is_automated_page_echo(body):
+                        automation.absorb_page_echo(fresh["id"], body)
+                        draft = db.get_draft(fresh["id"])
+                        known = bool(draft.get("interest_product_id") or draft.get("interest_product_name"))
+                        if known:
+                            break
+            if known:
+                # Ведемо як share з відомою моделлю
+                name = draft.get("interest_product_name") or "модель"
+                reply_text = f"{name}\nклієнт надіслав фото/пост"
+            elif automation.should_skip_duplicate_cta(fresh["id"], "бачу вкладення напишіть текстом"):
+                reply_text = ""
+            else:
+                clarify = style_mod.PHRASES.get("attachment_clarify") or (
+                    "Бачу вкладення 👌 Напишіть текстом модель або зріст і вагу."
+                )
+                try:
+                    if settings.get("auto_reply_enabled", True):
+                        from app.agent import _send_customer_message
+                        await _send_customer_message(fresh, clarify)
+                        reply_text = ""
+                except Exception:
+                    log.exception("attachment clarify")
+                    reply_text = "клієнт надіслав фото/вкладення"
         if not settings["auto_reply_enabled"]:
             log.info("Авто відповідь вимкнена в налаштуваннях")
         elif reply_text and (fresh.get("mode") == "bot" or assist_ok):
@@ -540,10 +559,14 @@ async def handle_echo(ev: dict) -> None:
         status="sent",
     )
     if msg:
-        # Авто-привітання / FAQ з реклами («напишіть зріст і вагу») — лишаємо бота.
+        # Авто-привітання / FAQ / commerce з реклами — лишаємо бота і запамʼятовуємо контекст.
         if automation.is_automated_page_echo(text):
             if (db.get_conversation(conv["id"]) or {}).get("mode") != "bot":
                 db.set_mode(conv["id"], "bot")
+            try:
+                automation.absorb_page_echo(conv["id"], text)
+            except Exception:
+                log.exception("absorb page echo")
             log.info("Echo авто-FAQ/icebreaker — mode=bot conv=%s", conv["id"])
         else:
             # Реальна відповідь з Meta Inbox (власні bot/operator mid уже відсічені attach_echo)
