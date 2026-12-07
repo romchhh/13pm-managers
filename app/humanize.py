@@ -18,9 +18,22 @@ _RETAIL_SIGNAL = re.compile(
 )
 
 _TRIVIAL_ACK = re.compile(
-    r"^(ок|ok|okay|добре|супер|клас|домовились|\+|👍|👌|✅)\s*[!.,]*$",
+    r"^(ок|ok|okay|хорошо|добре|ладно|принят\w*|прийняв|прийнято|супер|клас|"
+    r"домовились|зрозуміл\w*|понял\w*|\+|👍|👌|✅|🙏)\s*[!.,]*$",
     re.I,
 )
+
+
+def is_soft_ack(text: str) -> bool:
+    """Коротке «ок/хорошо/дякую» без нового запиту."""
+    t = (text or "").strip()
+    if not t or len(t) > 80:
+        return False
+    if _TRIVIAL_ACK.match(t):
+        return True
+    if re.fullmatch(r"(дякую|спасибі|спасибо|благодарю)[!.,\s]*", t, re.I):
+        return True
+    return False
 
 # Розмова «на ти» ламає довіру в Instagram
 _INFORMAL_TY = re.compile(

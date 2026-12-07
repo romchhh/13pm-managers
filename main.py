@@ -529,12 +529,24 @@ async def handle_event(ev: dict) -> None:
         if not settings["auto_reply_enabled"]:
             log.info("Авто відповідь вимкнена в налаштуваннях")
         elif reply_text and (fresh.get("mode") == "bot" or assist_ok):
-            from app import debounce
+            from app import debounce, humanize
+            # Після ТТН менеджера — не відповідати на «ок/хорошо» і не пушити каталог
+            if assist.shipment_owned_by_manager(fresh["id"]):
+                soft = humanize.is_soft_ack(reply_text) or bool(
+                    re.search(r"дякую|спасибі|спасибо|хорошо|ладно", reply_text or "", re.I)
+                )
+                if soft or not assist_ok:
+                    log.info("Skip auto_reply after shipment conv=%s", fresh["id"])
+                    debounce.cancel(fresh["id"])
+                else:
+                    # Скарга / питання по ТТН — лишаємо human, без бота
+                    log.info("Skip bot after shipment (keep human) conv=%s", fresh["id"])
+                    debounce.cancel(fresh["id"])
+            else:
+                async def _run(merged: str, _conv=fresh, _settings=settings):
+                    await auto_reply(_conv, merged, _settings)
 
-            async def _run(merged: str, _conv=fresh, _settings=settings):
-                await auto_reply(_conv, merged, _settings)
-
-            await debounce.schedule(fresh["id"], reply_text, _run)
+                await debounce.schedule(fresh["id"], reply_text, _run)
     except Exception:
         log.exception("Помилка обробки події %s", ev)
 
@@ -564,8 +576,21 @@ async def handle_echo(ev: dict) -> None:
         status="sent",
     )
     if msg:
+        atts = ev.get("attachments") or []
+        # ТТН / картка НП / «дякуємо за замовлення» від менеджера — завжди human, бот мовчить
+        if automation.is_shipment_message(text, atts):
+            from app import debounce
+            assist.cancel_timer(conv["id"])
+            debounce.cancel(conv["id"])
+            db.set_mode(conv["id"], "human")
+            db.clear_needs_human(conv["id"])
+            try:
+                automation.mark_shipment_handled(conv["id"], text=text)
+            except Exception:
+                log.exception("mark shipment")
+            log.info("Echo відправка/ТТН → mode=human conv=%s", conv["id"])
         # Авто-привітання / FAQ / commerce з реклами — лишаємо бота і запамʼятовуємо контекст.
-        if automation.is_automated_page_echo(text):
+        elif automation.is_automated_page_echo(text):
             if (db.get_conversation(conv["id"]) or {}).get("mode") != "bot":
                 db.set_mode(conv["id"], "bot")
             try:
@@ -801,9 +826,14 @@ async def send_message(cid: int, body: SendBody, background: BackgroundTasks, _:
     conv = db.get_conversation(cid)
     if not conv:
         raise HTTPException(404, "Розмову не знайдено")
+    from app import automation, debounce
+
     assist.cancel_timer(cid)
+    debounce.cancel(cid)
     db.set_mode(cid, "human")
     db.clear_needs_human(cid)
+    if automation.is_shipment_message(text):
+        automation.mark_shipment_handled(cid, text=text)
     msg = queue_outbound(background, conv, text, "operator")
     return {"message": msg, "conversation": api_conv(db.get_conversation(cid))}
 
@@ -816,14 +846,17 @@ async def send_message_upload(
     text: str = Form(""),
     file: UploadFile = File(...),
 ):
-    from app import assist
+    from app import assist, automation, debounce
 
     conv = db.get_conversation(cid)
     if not conv:
         raise HTTPException(404, "Розмову не знайдено")
     assist.cancel_timer(cid)
+    debounce.cancel(cid)
     db.set_mode(cid, "human")
     db.clear_needs_human(cid)
+    if automation.is_shipment_message(text or ""):
+        automation.mark_shipment_handled(cid, text=text or "")
 
     data = await file.read()
     if not data:

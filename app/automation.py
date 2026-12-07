@@ -61,10 +61,101 @@ def is_size_icebreaker(text: str) -> bool:
     return bool(_ICEBREAKER_SIZE.search((text or "").strip()))
 
 
+# ТТН / картка НП / «дякуємо за замовлення» від менеджера — не FAQ Meta
+_SHIPMENT = re.compile(
+    r"відправлення\s*:\s*\d{8,}|"
+    r"novaposhta\.ua/tracking|novaposhta\.ua|"
+    r"номер\s+накладн|накладної|"
+    r"(?<!\w)ттн(?!\w)|"
+    r"\b20\d{12}\b|"
+    r"сума\s+післяплат|"
+    r"плановий\s+час\s+доставк|"
+    r"відстежити\s+посилк|"
+    r"вартість\s+доставки\s*:"
+    r"|дякуємо\s+за\s+ваше\s+замовлення|"
+    r"вже\s+готуємо\s+до\s+відправк|"
+    r"прийде\s+номер\s+накладн",
+    re.I,
+)
+
+
+def is_shipment_message(text: str, attachments: list | None = None) -> bool:
+    """Менеджер / НП: ТТН, трекінг, картка відправки."""
+    blob = (text or "").strip()
+    if _SHIPMENT.search(blob):
+        return True
+    for a in attachments or []:
+        if not isinstance(a, dict):
+            continue
+        bits = " ".join(
+            str(a.get(k) or "")
+            for k in ("url", "title", "name", "payload", "subtitle")
+        )
+        if _SHIPMENT.search(bits):
+            return True
+        # інтерактив з кнопкою «Відстежити»
+        if a.get("type") == "interactive":
+            for b in (a.get("buttons") or []):
+                title = str((b or {}).get("title") or "")
+                url = str((b or {}).get("url") or "")
+                if "відстеж" in title.lower() or "novaposhta" in url.lower() or _SHIPMENT.search(url):
+                    return True
+    return False
+
+
+def mark_shipment_handled(conv_id: int, *, text: str = "", ttn: str | None = None) -> dict:
+    """Чернетка: замовлення вже відправлено менеджером — бот мовчить."""
+    draft = db.get_draft(conv_id)
+    draft["ttn_notified"] = True
+    draft["shipment_by_manager"] = True
+    draft["order_thanks_sent"] = True
+    found = (ttn or "").strip()
+    if not found:
+        hit = re.search(r"\b(20\d{12})\b", text or "")
+        if hit:
+            found = hit.group(1)
+    if not found:
+        for msg in reversed(db.list_messages(conv_id, limit=8)):
+            if msg.get("direction") != "out":
+                continue
+            hit = re.search(r"\b(20\d{12})\b", msg.get("text") or "")
+            if hit:
+                found = hit.group(1)
+                break
+    if found:
+        draft["ttn"] = found[:32]
+    return db.save_draft(conv_id, draft)
+
+
+def recent_shipment_outbound(messages: list[dict], *, limit: int = 12) -> bool:
+    for m in reversed(messages[-limit:]):
+        if m.get("direction") != "out":
+            continue
+        sender = m.get("sender") or ""
+        if sender not in ("page", "operator", "bot"):
+            continue
+        if is_shipment_message(m.get("text") or "", m.get("attachments") or []):
+            return True
+    return False
+
+
+def order_fulfilled(draft: dict | None) -> bool:
+    d = draft or {}
+    return bool(
+        d.get("ttn_notified")
+        or d.get("shipment_by_manager")
+        or d.get("ttn")
+        or (d.get("order_thanks_sent") and d.get("payment_notified"))
+    )
+
+
 def is_automated_page_echo(text: str) -> bool:
     """Echo від Meta FAQ / greeting / commerce — це не оператор у ручному інбоксі."""
     t = (text or "").strip()
     if not t:
+        return False
+    # ТТН / відправка від менеджера — ніколи не вважати Meta-автоматикою
+    if is_shipment_message(t):
         return False
     low = t.lower()
     if _META_AUTO.search(low) or _ASKS_MEASURES.search(low):

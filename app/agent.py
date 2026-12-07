@@ -1100,6 +1100,8 @@ async def _tool(name: str, args: dict, conv: dict, inbound_mid: str | None, turn
             result = await nova.create_ttn(draft)
             if result.get("ok"):
                 draft["ttn"] = result.get("ttn")
+                draft["ttn_notified"] = True
+                draft["order_thanks_sent"] = True
                 db.save_draft(conv_id, draft)
             return result
         return {"ok": False, "error": f"невідомий інструмент {name}"}
@@ -1318,7 +1320,8 @@ _VAGUE_INTEREST = re.compile(
     re.I,
 )
 _POLITE_CLOSE = re.compile(
-    r"дякую|спасибі|благодар|гарного\s+(вечор|дня|ранку|тихого)|тихого\s+вечор|"
+    r"дякую|спасибі|спасибо|благодар|хорошо|ладно|"
+    r"гарного\s+(вечор|дня|ранку|тихого)|тихого\s+вечор|"
     r"на\s+все\s+добре|всього\s+добр|все\s+(маєш|добре|ок|супер)|"
     r"не\s+треба|не\s+потрібн|ні,\s*дякую|ні\s+дякую",
     re.I,
@@ -1690,9 +1693,22 @@ async def _handle_payload_shortcuts(conv: dict, text: str, draft: dict, known_si
 
 
 async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | None = None) -> str | None:
-    from . import assist, humanize, retail
+    from . import assist, automation, humanize, retail
 
     draft_early = db.get_draft(conv["id"])
+    # Після ТТН / «дякуємо за замовлення» — мовчимо на «хорошо/ок», не пушимо товари
+    if automation.order_fulfilled(draft_early) or automation.recent_shipment_outbound(history):
+        if humanize.is_soft_ack(text) or _is_polite_close(text):
+            return {"handled": True}
+        reason = handoff.detect(text)
+        if reason:
+            await _escalate(conv, reason)
+            return {"handled": True}
+        # Інше після відправки — менеджеру, без каталогу
+        if (conv.get("mode") or "bot") == "bot":
+            db.set_mode(conv["id"], "human")
+        return {"handled": True}
+
     redirect = humanize.off_topic_redirect(text, history, draft_early)
     if redirect:
         await _send_customer_message(conv, redirect, quick_replies=style.PRODUCT_QUICK)
@@ -1720,9 +1736,8 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
         return {"handled": True}
 
     # Подяка / «ні, дякую» / «гарного вечора» — не в чергу менеджера
-    if _is_polite_close(text):
-        if (conv.get("mode") or "bot") != "bot":
-            db.set_mode(conv["id"], "bot")
+    if _is_polite_close(text) or humanize.is_soft_ack(text):
+        # Після відправки вже оброблено вище тишею; тут — звичайне закриття
         await _send_customer_message(
             conv,
             style.PHRASES.get("polite_close")
