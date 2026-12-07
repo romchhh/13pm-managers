@@ -57,6 +57,7 @@ scripts/simulate.py  імітація вебхука Meta
 - `OPENAI_API_KEY`, `OPENAI_MODEL` (на проді — **pin** конкретний snapshot моделі)
 - Політики бізнесу: `instructions.txt`, база знань у адмінці
 - Регресії: `tests/test_agent_canon.py`
+- Інтеграція діалогів: `DRY_RUN=true python3 scripts/test_agent_dialogues.py`
 
 Легасі правила за ключовими словами лишаються в `app/agents/` як fallback, якщо AI вимкнено.
 

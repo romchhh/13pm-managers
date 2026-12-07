@@ -1354,17 +1354,29 @@ def _needs_product_clarify(text: str, draft: dict, recent_user: list[str]) -> bo
     return False
 
 
-async def _try_product_from_context(conv: dict, text: str, draft: dict) -> dict | None:
+async def _try_product_from_context(
+    conv: dict,
+    inbound: str,
+    draft: dict,
+    *,
+    context: str | None = None,
+) -> dict | None:
     """Якщо в тексті/share є модель — фіксуємо інтерес; items лише після розміру+stock."""
     if draft.get("items"):
         return None
-    blob = text or ""
-    if not _PRODUCT_MENTION.search(blob):
+    inbound = (inbound or "").strip()
+    from . import retail as _retail
+    if _retail.classify_intent(inbound) == "compare":
         return None
-    # Не перебивати чисті заміри
-    if sizing.parse_measurements(blob).get("complete") and not re.search(
-        r"куртк|штани|худі|wolf|bravo|delta|alpha|charlie|зулу|softshell|вольф", blob, re.I
+    ctx = (context or inbound).strip()
+    parsed_in = sizing.parse_measurements(inbound)
+    # Заміри в цьому повідомленні — не спамити product_seen (навіть якщо в контексті WOLFHART)
+    if parsed_in.get("complete") and (
+        draft.get("interest_product_id") or not _PRODUCT_MENTION.search(inbound)
     ):
+        return None
+    blob = ctx if _PRODUCT_MENTION.search(ctx) else inbound
+    if not _PRODUCT_MENTION.search(blob):
         return None
     found = inventory.resolve_products(blob, limit=3)
     rows = found.get("products") or []
@@ -1434,9 +1446,33 @@ _PAY_PROBLEM = re.compile(
 )
 
 
-async def _reply_size_availability(conv: dict, size: str, draft: dict) -> None:
+def _recent_stock_reply(conv_id: int, size: str) -> bool:
+    """Чи бот щойно вже підтвердив наявність цього розміру (не дублювати)."""
+    size_l = (size or "").strip().lower()
+    if not size_l:
+        return False
+    for m in reversed(db.list_messages(conv_id, limit=10)):
+        if m.get("direction") != "out" or m.get("sender") != "bot":
+            continue
+        body = (m.get("text") or "").lower()
+        if "наявност" in body and size_l in body.split():
+            return True
+        return False
+    return False
+
+
+async def _reply_size_availability(
+    conv: dict,
+    size: str,
+    draft: dict,
+    *,
+    allow_cross_sell: bool = True,
+) -> None:
     """Не обіцяємо наявність без check_stock, якщо товар уже в чернетці."""
     from . import retail
+
+    if _recent_stock_reply(conv["id"], size):
+        return
 
     items = draft.get("items") or []
     if not items:
@@ -1463,11 +1499,12 @@ async def _reply_size_availability(conv: dict, size: str, draft: dict) -> None:
             draft["items"] = items
         db.save_draft(conv["id"], draft)
         body = style.size_ok(size, with_product=True)
-        nudge = retail.cross_sell_nudge(draft)
-        if nudge:
-            body = f"{body}\n\nДо речі: {nudge}"
-            draft = retail.mark_cross_sell_offered(draft)
-            db.save_draft(conv["id"], draft)
+        if allow_cross_sell:
+            nudge = retail.cross_sell_nudge(draft)
+            if nudge:
+                body = f"{body}\n\nДо речі: {nudge}"
+                draft = retail.mark_cross_sell_offered(draft)
+                db.save_draft(conv["id"], draft)
         await _send_customer_message(conv, body)
     elif stock.get("ok") is False or stock.get("can_order") is False:
         draft["stock_ok"] = False
@@ -1723,6 +1760,7 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
         await _escalate(conv, reason)
         return {"handled": True}
 
+    inbound_text = (text or "").strip()
     recent_user = _recent_user_texts(history, text)
     # Підтягнути назву з попереднього inbound (текст + title share), якщо зараз лише «хочу замовити»
     if not _PRODUCT_MENTION.search(text or ""):
@@ -1747,9 +1785,32 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
         or draft_now.get("fit_size")
     )
 
-    product_hit = await _try_product_from_context(conv, text, draft_now)
+    product_hit = await _try_product_from_context(conv, inbound_text, draft_now, context=text)
     if product_hit:
         return product_hit
+
+    if retail.classify_intent(inbound_text) == "stock_ask" and draft_now.get("interest_product_id"):
+        sm = re.search(r"\b(XS|S|M|L|XL|XXL|2XL|3XL|4XL)\b", inbound_text, re.I)
+        sz = inventory.normalize_size(sm.group(1)) if sm else known_size
+        if sz:
+            if not draft_now.get("fit_size"):
+                _remember_fit(conv["id"], size=sz)
+                draft_now = db.get_draft(conv["id"])
+            items = draft_now.get("items") or []
+            if not items:
+                draft_now["items"] = [{
+                    "product_id": draft_now["interest_product_id"],
+                    "name": draft_now.get("interest_product_name"),
+                    "price": (db.get_catalog_product(int(draft_now["interest_product_id"])) or {}).get("price"),
+                    "quantity": 1,
+                    "size": sz,
+                }]
+            elif isinstance(items[0], dict) and items[0].get("size") != sz:
+                items[0]["size"] = sz
+                draft_now["items"] = items
+            db.save_draft(conv["id"], draft_now)
+            await _reply_size_availability(conv, sz, draft_now, allow_cross_sell=False)
+            return {"handled": True}
 
     payload_hit = await _handle_payload_shortcuts(conv, text, draft_now, known_size)
     if payload_hit:
@@ -1852,18 +1913,26 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
             )
             return {"handled": True}
     # Чисті заміри / відповідь на прохання зросту-ваги — шаблон менеджера, без LLM.
+    parsed_inbound = sizing.parse_measurements(inbound_text)
     can_direct_size = (
         fit_early.get("ok")
         and fit_early.get("size")
-        and not re.search(r"браво|alpha|альфа|delta|дельта|куртк|штани|кофт|худі|wolf|зулу|charlie", text or "", re.I)
-        and not re.search(r"цін|скільки|грн|є в наявност|колір", text or "", re.I)
+        and not re.search(
+            r"браво|alpha|альфа|delta|дельта|куртк|штани|кофт|худі|wolf|зулу|charlie",
+            inbound_text,
+            re.I,
+        )
+        and not re.search(r"цін|скільки|грн|є в наявност|колір", inbound_text, re.I)
         and (
-            parsed_now.get("complete")
-            or (_bot_asked_measurements(history) and bool(re.search(r"\d", text or "")))
+            parsed_inbound.get("complete")
+            or parsed_now.get("complete")
+            or (_bot_asked_measurements(history) and bool(re.search(r"\d", inbound_text)))
         )
     )
     if can_direct_size:
         parsed_fit = fit_early.get("parsed") or sizing.parse_measurements(*recent_user)
+        draft_now = db.get_draft(conv["id"])
+        had_fit = bool(draft_now.get("fit_size"))
         _remember_fit(
             conv["id"],
             size=fit_early.get("size"),
@@ -1887,6 +1956,10 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
                 draft_now["items"][0]["name"] = prod.get("name") or draft_now["items"][0]["name"]
                 draft_now["items"][0]["price"] = prod.get("price")
             db.save_draft(conv["id"], draft_now)
+        from . import humanize
+        if draft_now.get("interest_product_id") and not had_fit:
+            ack = humanize.measures_ack(product_name=draft_now.get("interest_product_name"))
+            await _send_customer_message(conv, ack)
         await _reply_size_availability(conv, fit_early["size"], draft_now)
         return {"handled": True}
     if not cfg.openai_api_key:
