@@ -1,7 +1,7 @@
 """Затримка + злиття швидких inbound перед відповіддю бота.
 
 Meta Ads / icebreaker часто шлють 2–3 події підряд; миттєва відповідь
-дає race з вікном 24h і дублі. Чекаємо 10–15 с після останнього inbound.
+дає race з вікном 24h і дублі. Чекаємо 5–10 с після останнього inbound.
 """
 from __future__ import annotations
 
@@ -13,8 +13,8 @@ from typing import Any, Awaitable, Callable
 
 log = logging.getLogger("debounce")
 
-REPLY_DELAY_MIN_SEC = 10.0
-REPLY_DELAY_MAX_SEC = 15.0
+REPLY_DELAY_MIN_SEC = 5.0
+REPLY_DELAY_MAX_SEC = 10.0
 
 _pending: dict[int, dict[str, Any]] = {}
 _tasks: dict[int, asyncio.Task] = {}
@@ -38,7 +38,7 @@ async def schedule(
     *,
     wait_sec: float | None = None,
 ) -> None:
-    """Завжди відкладає відповідь 10–15 с; нові inbound зливає в один текст."""
+    """Завжди відкладає відповідь 5–10 с; нові inbound зливає в один текст."""
     body = (text or "").strip()
     if not body:
         return

@@ -597,7 +597,7 @@ async def refresh_profile(conv: dict) -> None:
 
 
 async def auto_reply(conv: dict, text: str, settings: dict) -> None:
-    # Після затримки 10–15с — свіжий стан чату / вікно Meta
+    # Після затримки 5–10с — свіжий стан чату / вікно Meta
     db.refresh_last_user_message_at(conv["id"])
     conv = db.get_conversation(conv["id"]) or conv
     if meta.window_status(conv.get("last_user_message_at")) == "closed":

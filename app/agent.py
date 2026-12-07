@@ -88,7 +88,7 @@ async def _send_customer_message(
     from . import automation
 
     fresh = db.get_conversation(conv["id"]) or conv
-    # Після debounce 10–15с — освіжити вікно 24h з реального inbound
+    # Після debounce 5–10с — освіжити вікно 24h з реального inbound
     healed = db.refresh_last_user_message_at(fresh["id"])
     fresh = db.get_conversation(conv["id"]) or fresh
     last_user_ts = healed or fresh.get("last_user_message_at")
