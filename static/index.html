@@ -1426,6 +1426,7 @@ async function api(path, opts = {}) {
     headers: {'Content-Type': 'application/json'},
     credentials: 'same-origin',
     body: opts.body ? JSON.stringify(opts.body) : undefined,
+    signal: opts.signal,
   });
   if (r.status === 401) { showLogin(); throw new Error('auth'); }
   if (!r.ok) {
@@ -1433,6 +1434,7 @@ async function api(path, opts = {}) {
     try { m = (await r.json()).detail || m; } catch {}
     throw new Error(m);
   }
+  if (r.status === 204) return null;
   return r.json();
 }
 
@@ -1743,6 +1745,7 @@ function updateNeedCount() {
 }
 function renderList() {
   const el = $('#list');
+  const scroll = el.scrollTop;
   updateNeedCount();
   if (!state.convs.length) { el.innerHTML = '<div class="empty">Розмов поки немає</div>'; return; }
   el.innerHTML = state.convs.map(c => {
@@ -1758,6 +1761,19 @@ function renderList() {
       </div>
     </div>`;
   }).join('');
+  el.scrollTop = scroll;
+}
+function markListActive(id) {
+  document.querySelectorAll('#list .conv').forEach(el => {
+    const on = +el.dataset.id === id;
+    el.classList.toggle('active', on);
+    if (on) {
+      const badge = el.querySelector('.badge');
+      if (badge) badge.remove();
+    }
+  });
+  const row = (state.convs || []).find(c => c.id === id);
+  if (row) row.unread = 0;
 }
 $('#list').addEventListener('click', e => {
   const el = e.target.closest('.conv');
@@ -1772,20 +1788,71 @@ let searchT;
 $('#search').addEventListener('input', e => { clearTimeout(searchT); searchT = setTimeout(() => { state.q = e.target.value.trim(); refreshList(); }, 250); });
 
 /* ---------- chat ---------- */
+let openSeq = 0;
+let openAbort = null;
+let openInFlight = 0;
+
 async function openConv(id) {
-  const data = await api(`/conversations/${id}/messages`);
-  state.active = data.conversation;
-  if (state.view !== 'inbox') {
-    location.href = '/';
+  if (!id) return;
+  if (
+    state.active && state.active.id === id && openInFlight !== id
+    && $('#msgs')?.querySelector('.msg')
+  ) {
+    markListActive(id);
     return;
   }
-  renderChat(data.conversation, data.messages);
-  $('#app').classList.add('chat-open');
-  refreshList();
+  const seq = ++openSeq;
+  openInFlight = id;
+  if (openAbort) {
+    try { openAbort.abort(); } catch {}
+  }
+  openAbort = new AbortController();
+
+  // Миттєво підсвічуємо чат у списку (без очікування API)
+  const cached = (state.convs || []).find(c => c.id === id);
+  if (cached) {
+    state.active = { ...cached, unread: 0 };
+    markListActive(id);
+    if (state.view === 'inbox') {
+      ['placeholder'].forEach(i => $('#' + i)?.classList.add('hidden'));
+      ['chatHead', 'msgs', 'composer'].forEach(i => $('#' + i)?.classList.remove('hidden'));
+      setHeaderAvatar(cached);
+      $('#hName').textContent = title(cached);
+      $('#hSub').innerHTML = `${chIcon(cached.channel, 'lg')} ${chName(cached.channel)} · …`;
+      const box = $('#msgs');
+      if (box) box.innerHTML = '<div class="empty" style="padding:24px;opacity:.6">Завантаження…</div>';
+      $('#app').classList.add('chat-open');
+    }
+  }
+
+  try {
+    const data = await api(`/conversations/${id}/messages?limit=150`, { signal: openAbort.signal });
+    if (seq !== openSeq) return;
+    state.active = data.conversation;
+    if (state.view !== 'inbox') {
+      location.href = '/';
+      return;
+    }
+    renderChat(data.conversation, data.messages);
+    markListActive(id);
+    $('#app').classList.add('chat-open');
+    updateInboxBadge(state.convs);
+  } catch (err) {
+    if (err?.name === 'AbortError' || String(err?.message || '').includes('abort')) return;
+    if (seq !== openSeq) return;
+    if (err.message !== 'auth') console.warn('openConv', err);
+  } finally {
+    if (openInFlight === id) openInFlight = 0;
+  }
 }
 async function refreshActive() {
   if (!state.active) return;
-  const data = await api(`/conversations/${state.active.id}/messages`);
+  const id = state.active.id;
+  // Не перебивати свіжий openConv тим самим чатом
+  if (openInFlight && openInFlight !== id) return;
+  const data = await api(`/conversations/${id}/messages?limit=150`);
+  if (!state.active || state.active.id !== id) return;
+  if (openSeq && openInFlight && openInFlight !== id) return;
   state.active = data.conversation;
   renderChat(data.conversation, data.messages, true);
 }
@@ -2277,10 +2344,14 @@ function connectSSE() {
     if (d.type === 'message' && d.direction === 'in') notifyIncoming(d);
     if (d.type === 'handoff') notifyHandoff(d);
     clearTimeout(reloadT);
+    // Довший debounce: SSE не має рвати UI під час швидкого перемикання чатів
     reloadT = setTimeout(() => {
+      if (openInFlight) return;
       if (state.view === 'inbox' || d.type === 'sync' || d.type === 'message' || d.type === 'conversation' || d.type === 'handoff') {
         refreshList().catch(() => {});
-        if (state.active && d.conversation_id === state.active.id) refreshActive().catch(() => {});
+        if (state.active && d.conversation_id === state.active.id && !openInFlight) {
+          refreshActive().catch(() => {});
+        }
       } else if (state.view === 'analytics') {
         loadAnalytics().catch(() => {});
       } else if (state.view === 'knowledge' || state.view === 'connection') {
@@ -2290,7 +2361,7 @@ function connectSSE() {
       } else if (d.type === 'message' && d.direction === 'in') {
         api('/conversations').then(updateInboxBadge).catch(() => {});
       }
-    }, 150);
+    }, 450);
   };
   state.es = es;
 }

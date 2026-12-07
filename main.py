@@ -773,13 +773,18 @@ async def conversations(channel: str | None = None, q: str | None = None, unread
 
 
 @app.get("/api/conversations/{cid}/messages")
-async def conversation_messages(cid: int, _: None = Depends(require_auth)):
+async def conversation_messages(
+    cid: int,
+    limit: int = 150,
+    _: None = Depends(require_auth),
+):
     conv = db.get_conversation(cid)
     if not conv:
         raise HTTPException(404, "Розмову не знайдено")
     db.mark_read(cid)
     conv = db.get_conversation(cid)
-    return {"conversation": api_conv(conv), "messages": db.list_messages(cid)}
+    lim = max(40, min(int(limit or 150), 500))
+    return {"conversation": api_conv(conv), "messages": db.list_messages(cid, limit=lim)}
 
 
 class SendBody(BaseModel):
