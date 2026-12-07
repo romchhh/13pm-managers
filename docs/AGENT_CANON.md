@@ -39,8 +39,9 @@ Inbound → assist / retail shortcuts (workflow)
 | Параметр | Рекомендація | У нас |
 |----------|----------------|-------|
 | `model` | Pin snapshot у prod (`gpt-4.1-mini-…` або ваш) | `OPENAI_MODEL` + override в ⚙ |
-| `temperature` | 0.2–0.4 для sales/support | `0.35` |
-| `max_tokens` | Короткі відповіді в месенджері | `320–380` |
+| `temperature` | 0.2–0.4 для sales/support | `0.3` |
+| `max_tokens` | Короткі відповіді в месенджері | `320–360` |
+| Каталог | Періодичний sync з фіда | `CATALOG_SYNC_HOURS=4` |
 | `max_tool_loops` | Обмежити agent loop (зупинка / fallback) | `6` |
 | `memory_messages` | Вікно + summary старого | `12` |
 | `input_guardrails` | Relevance + anti-injection | `true` |

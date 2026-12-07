@@ -176,6 +176,75 @@ def faq_reply(text: str) -> str | None:
     return " ".join(parts[:2]).strip()[:420] or None
 
 
+_COMPARE_TOKENS = (
+    ("wolfhart", re.compile(r"wolfhart|вольфхарт|вольф", re.I)),
+    ("bravo softshell", re.compile(r"bravo\s*soft|браво\s*soft|softshell", re.I)),
+    ("bravo", re.compile(r"\bbravo\b|\bбраво\b", re.I)),
+    ("alpha", re.compile(r"\balpha\b|\bальфа\b", re.I)),
+    ("delta", re.compile(r"\bdelta\b|\bдельта\b", re.I)),
+    ("zulu", re.compile(r"\bzulu\b|\bзулу\b", re.I)),
+    ("charlie", re.compile(r"charlie|чарлі", re.I)),
+)
+
+
+def compare_reply(text: str) -> str | None:
+    """Коротке порівняння 2 моделей з каталогу (ціна + 1–2 відмінності) без LLM."""
+    if classify_intent(text) != "compare":
+        return None
+    from . import inventory
+
+    found_queries: list[str] = []
+    for label, rx in _COMPARE_TOKENS:
+        if rx.search(text or "") and label not in found_queries:
+            found_queries.append(label)
+        if len(found_queries) >= 2:
+            break
+    if len(found_queries) < 2:
+        # «чим відрізняється X від Y» без відомих токенів — лишаємо LLM
+        return None
+    cards = []
+    for q in found_queries[:2]:
+        rows = (inventory.resolve_products(q, limit=3).get("products") or [])
+        pick = None
+        ql = q.lower()
+        for row in rows:
+            nm = (row.get("name") or "").lower()
+            if any(tok in nm for tok in ql.split() if len(tok) > 2):
+                pick = row
+                break
+        if not pick and rows:
+            pick = rows[0]
+        if pick:
+            cards.append(pick)
+    if len(cards) < 2:
+        return None
+    a, b = cards[0], cards[1]
+    lines = []
+    for p in (a, b):
+        price = p.get("price")
+        price_bit = f" — {price} грн" if price else ""
+        fabric = p.get("fabric") or ""
+        sizes_raw = p.get("sizes_in_stock") or []
+        size_labels = []
+        for s in sizes_raw[:6]:
+            if isinstance(s, dict):
+                label = s.get("size") or s.get("label")
+                if label:
+                    size_labels.append(str(label))
+            elif s:
+                size_labels.append(str(s))
+        size_bit = f", розміри: {', '.join(size_labels)}" if size_labels else ""
+        hint = ""
+        nm = (p.get("name") or "").lower()
+        if "wolf" in nm:
+            hint = " — тепліша / зимова"
+        elif "softshell" in nm or "bravo" in nm:
+            hint = " — легша / демісезон"
+        lines.append(f"• {p.get('name')}{price_bit}{hint}{size_bit}" + (f". {fabric}" if fabric else ""))
+    lines.append("Яку дивимось далі — напишіть модель або зріст і вагу 👌")
+    return "\n".join(lines)
+
+
 def use_case_reply(text: str) -> str | None:
     intent = classify_intent(text)
     if intent != "use_case":

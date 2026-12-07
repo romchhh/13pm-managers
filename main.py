@@ -135,7 +135,7 @@ async def lifespan(_: FastAPI):
                 log.exception("IG initial sync failed")
 
     async def _catalog_loop():
-        """Оновлення фіда раз на добу (CATALOG_SYNC_HOURS), одразу якщо каталог застарів."""
+        """Оновлення фіда за CATALOG_SYNC_HOURS (дефолт 4 год), одразу якщо каталог застарів."""
         await asyncio.sleep(3)
         while True:
             try:
@@ -529,7 +529,12 @@ async def handle_event(ev: dict) -> None:
         if not settings["auto_reply_enabled"]:
             log.info("Авто відповідь вимкнена в налаштуваннях")
         elif reply_text and (fresh.get("mode") == "bot" or assist_ok):
-            await auto_reply(fresh, reply_text, settings)
+            from app import debounce
+
+            async def _run(merged: str, _conv=fresh, _settings=settings):
+                await auto_reply(_conv, merged, _settings)
+
+            await debounce.schedule(fresh["id"], reply_text, _run)
     except Exception:
         log.exception("Помилка обробки події %s", ev)
 

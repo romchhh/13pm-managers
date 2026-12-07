@@ -192,10 +192,15 @@ async def main() -> int:
         _check("funnel", dict(results[10][1]), must_contain=["піб", "телефон"], handled=True),
     ]
 
-    # meta_no_dup: якщо 0 bot replies — pass якщо handled
+    # meta_no_dup: тиша або мʼякий waiting — без повторного «зріст/вага»
     name, row = results[4]
-    if not row.get("bot_replies") and isinstance(row.get("result"), dict) and row["result"].get("handled"):
-        checks[4] = (True, "meta_no_dup: OK (silence after Meta size ask)")
+    replies = " ".join(row.get("bot_replies") or []).lower()
+    if isinstance(row.get("result"), dict) and row["result"].get("handled"):
+        if not replies or "чекаю" in replies or "зв'язку" in replies or "звʼязку" in replies:
+            if "напишіть" in replies and "зріст" in replies:
+                checks[4] = (False, "meta_no_dup: FAIL — знову просять зріст")
+            else:
+                checks[4] = (True, "meta_no_dup: OK (silence/wait after Meta size ask)")
 
     print("\n========== ПІДСУМОК ==========")
     failed = 0

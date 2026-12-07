@@ -110,7 +110,7 @@ def load() -> Config:
         lp_crm_office=os.getenv("LP_CRM_OFFICE", "1").strip() or "1",
         lp_crm_default_product_id=os.getenv("LP_CRM_DEFAULT_PRODUCT_ID", "1").strip() or "1",
         lp_crm_site_host=os.getenv("LP_CRM_SITE_HOST", "13pm.com.ua").strip(),
-        catalog_sync_hours=max(1, min(168, int(os.getenv("CATALOG_SYNC_HOURS", "24") or "24"))),
+        catalog_sync_hours=max(1, min(168, int(os.getenv("CATALOG_SYNC_HOURS", "4") or "4"))),
     )
 
 

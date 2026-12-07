@@ -1739,6 +1739,12 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
         await _send_customer_message(conv, faq)
         return {"handled": True}
 
+    # Порівняння двох відомих моделей — з каталогу, без LLM (~25с)
+    compare = retail.compare_reply(text)
+    if compare:
+        await _send_customer_message(conv, compare)
+        return {"handled": True}
+
     # Сценарій «на зиму / для полювання» тощо
     use_case = retail.use_case_reply(text)
     if use_case and not _PRODUCT_MENTION.search(text or ""):
@@ -1789,28 +1795,50 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
     if product_hit:
         return product_hit
 
-    if retail.classify_intent(inbound_text) == "stock_ask" and draft_now.get("interest_product_id"):
+    if retail.classify_intent(inbound_text) == "stock_ask":
+        from . import automation, humanize
         sm = re.search(r"\b(XS|S|M|L|XL|XXL|2XL|3XL|4XL)\b", inbound_text, re.I)
         sz = inventory.normalize_size(sm.group(1)) if sm else known_size
-        if sz:
-            if not draft_now.get("fit_size"):
-                _remember_fit(conv["id"], size=sz)
-                draft_now = db.get_draft(conv["id"])
-            items = draft_now.get("items") or []
-            if not items:
-                draft_now["items"] = [{
-                    "product_id": draft_now["interest_product_id"],
-                    "name": draft_now.get("interest_product_name"),
-                    "price": (db.get_catalog_product(int(draft_now["interest_product_id"])) or {}).get("price"),
-                    "quantity": 1,
-                    "size": sz,
-                }]
-            elif isinstance(items[0], dict) and items[0].get("size") != sz:
-                items[0]["size"] = sz
-                draft_now["items"] = items
-            db.save_draft(conv["id"], draft_now)
-            await _reply_size_availability(conv, sz, draft_now, allow_cross_sell=False)
+        if not draft_now.get("interest_product_id") and not (draft_now.get("items") or []):
+            # Icebreaker «чи є мій розмір» після Meta FAQ — не дублюємо CTA
+            if automation.recently_asked_measurements(history) or draft_now.get("meta_asked_size"):
+                if humanize.should_repeat_icebreaker_nudge(history, inbound_text) and not db.has_recent_outbound(
+                    conv["id"], 180,
+                ):
+                    await _send_customer_message(conv, style.PHRASES["waiting_measures"])
+                return {"handled": True}
+            await _send_customer_message(
+                conv,
+                style.PHRASES.get("stock_need_product")
+                or "Напишіть модель — перевірю наявність 👌",
+                quick_replies=style.PRODUCT_QUICK,
+            )
             return {"handled": True}
+        if not sz:
+            await _send_customer_message(
+                conv,
+                style.PHRASES.get("stock_need_size")
+                or "Напишіть розмір (S–4XL) або зріст і вагу 👌",
+            )
+            return {"handled": True}
+        if not draft_now.get("fit_size"):
+            _remember_fit(conv["id"], size=sz)
+            draft_now = db.get_draft(conv["id"])
+        items = draft_now.get("items") or []
+        if not items and draft_now.get("interest_product_id"):
+            draft_now["items"] = [{
+                "product_id": draft_now["interest_product_id"],
+                "name": draft_now.get("interest_product_name"),
+                "price": (db.get_catalog_product(int(draft_now["interest_product_id"])) or {}).get("price"),
+                "quantity": 1,
+                "size": sz,
+            }]
+        elif items and isinstance(items[0], dict) and items[0].get("size") != sz:
+            items[0]["size"] = sz
+            draft_now["items"] = items
+        db.save_draft(conv["id"], draft_now)
+        await _reply_size_availability(conv, sz, draft_now, allow_cross_sell=False)
+        return {"handled": True}
 
     payload_hit = await _handle_payload_shortcuts(conv, text, draft_now, known_size)
     if payload_hit:

@@ -1,7 +1,7 @@
 """Промпти AI-менеджера в коді (версійовані). Джерело політик: instructions.txt + база знань."""
 
 # Змінюйте при зміні SYSTEM — для моніторингу та eval.
-PROMPT_VERSION = "13pm-retail-v3"
+PROMPT_VERSION = "13pm-retail-v4"
 
 # Відповідає instructions.txt §1–10; tone у DM — style.VOICE («ваш/вам»).
 SYSTEM = """Тебе звати {name}. Ти менеджер {shop} ({site}) в Instagram і Facebook.

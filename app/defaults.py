@@ -6,9 +6,9 @@ DEFAULT_SETTINGS = {
     "agent": {
         "name": "Максим",
         "model": "",
-        "temperature": 0.35,
+        "temperature": 0.3,
         "top_p": 0.9,
-        "max_tokens": 380,
+        "max_tokens": 360,
         "presence_penalty": 0.1,
         "frequency_penalty": 0.2,
         "memory_messages": 12,
