@@ -154,8 +154,11 @@ def is_automated_page_echo(text: str) -> bool:
     t = (text or "").strip()
     if not t:
         return False
-    # ТТН / відправка від менеджера — ніколи не вважати Meta-автоматикою
+    # ТТН / відправка / «замовлення прийняли» від менеджера — не Meta-автоматика
     if is_shipment_message(t):
+        return False
+    from . import draft_ops
+    if draft_ops.is_manager_order_lock(t):
         return False
     low = t.lower()
     if _META_AUTO.search(low) or _ASKS_MEASURES.search(low):

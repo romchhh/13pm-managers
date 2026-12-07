@@ -210,11 +210,15 @@ def should_assist_now(conv: dict, text: str, history: list[dict] | None = None) 
     """Чи бот має відповісти прямо зараз (навіть якщо mode=human).
 
     Дані замовлення / заміри — одразу. Інше в human — після MANAGER_SILENT_SEC.
-    Після ТТН бот може відповісти по контексту (статус/FAQ), але не під час активної відповіді менеджера.
+    Після ТТН / «замовлення прийняли» менеджера — не перехоплювати чат.
     """
     history = history if history is not None else db.list_messages(conv["id"], limit=30)
     text = (text or "").strip()
     atts_only = (not text) and bool(_last_in(history) and (_last_in(history) or {}).get("attachments"))
+
+    # Менеджер уже закрив замовлення в Meta — лишаємось у human
+    if shipment_owned_by_manager(conv["id"], history):
+        return False
 
     # База: дані замовлення / заміри — завжди можна відповісти (і вночі теж)
     if text and looks_like_order_details(text, history):
@@ -245,8 +249,11 @@ def try_order_details_reply(conv: dict, text: str, history: list[dict] | None = 
     history = history if history is not None else db.list_messages(conv["id"], limit=20)
     if not looks_like_order_details(text, history):
         return None
-    draft = db.get_draft(conv["id"])
-    if draft.get("order_thanks_sent"):
+    from . import draft_ops
+
+    # Відновити BRAVO/модель з історії, якщо items зникли після Meta-шаблонів
+    draft = draft_ops.sync_draft_product(conv["id"], history)
+    if draft.get("order_thanks_sent") or draft.get("ttn_notified"):
         return {
             "handled": True,
             "already": True,
@@ -258,11 +265,32 @@ def try_order_details_reply(conv: dict, text: str, history: list[dict] | None = 
     fio = _FIO.search(text or "")
     if fio and not draft.get("name"):
         draft["name"] = fio.group(0).strip()[:120]
+    # Ім'я одним рядком без прізвища-патерна (Одеса / Павло…)
+    if not draft.get("name"):
+        lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
+        for ln in lines:
+            if _PHONE.search(ln) or _NP.search(ln) or re.fullmatch(r"[\d\s+\-()]+", ln):
+                continue
+            if len(ln.split()) >= 2 and len(ln) <= 80 and not re.search(r"https?://", ln):
+                draft["name"] = ln[:120]
+                break
     draft["delivery_raw"] = (text or "")[:500]
+    draft = draft_ops.ensure_items_from_interest(draft)
 
-    # Без товару в чернетці не обіцяємо «готуємо до відправки»
+    # Без товару в чернетці — ще раз recover; лише тоді питай модель
     if not (draft.get("items") or []):
         db.save_draft(conv["id"], draft)
+        # якщо є interest без розміру — просимо лише підтвердити модель, не CAT_* з нуля
+        if draft.get("interest_product_name"):
+            return {
+                "handled": True,
+                "send": (
+                    f"Дані прийняв 👍 Оформлюємо {draft['interest_product_name']}"
+                    + (f", розмір {draft['fit_size']}" if draft.get("fit_size") else "")
+                    + "? Напишіть «так» або уточніть модель."
+                ),
+                "kind": "order_confirm_product",
+            }
         return {
             "handled": True,
             "send": style.PHRASES.get("order_need_product") or (
@@ -411,6 +439,8 @@ def evaluate_takeover(conv_id: int) -> dict[str, Any] | None:
     if not conv or (conv.get("mode") or "bot") != "human":
         return None
     history = db.list_messages(conv_id, limit=30)
+    if shipment_owned_by_manager(conv_id, history):
+        return None
     silent, last_in = manager_still_silent(history)
     if not silent or not last_in:
         return None

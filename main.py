@@ -565,9 +565,9 @@ async def handle_echo(ev: dict) -> None:
     )
     if msg:
         atts = ev.get("attachments") or []
-        # ТТН / картка НП від менеджера — human + прапорці (бот потім лише по контексту, без продажів)
-        if automation.is_shipment_message(text, atts):
-            from app import debounce
+        from app import debounce, draft_ops
+        # ТТН / «замовлення прийняли» / вибачення за бота — human, бот не продає далі
+        if automation.is_shipment_message(text, atts) or draft_ops.is_manager_order_lock(text):
             assist.cancel_timer(conv["id"])
             debounce.cancel(conv["id"])
             db.set_mode(conv["id"], "human")
@@ -576,7 +576,7 @@ async def handle_echo(ev: dict) -> None:
                 automation.mark_shipment_handled(conv["id"], text=text)
             except Exception:
                 log.exception("mark shipment")
-            log.info("Echo відправка/ТТН → mode=human + draft flags conv=%s", conv["id"])
+            log.info("Echo менеджер/ТТН/lock → mode=human conv=%s", conv["id"])
         # Авто-привітання / FAQ / commerce з реклами — лишаємо бота і запамʼятовуємо контекст.
         elif automation.is_automated_page_echo(text):
             if (db.get_conversation(conv["id"]) or {}).get("mode") != "bot":
@@ -587,13 +587,12 @@ async def handle_echo(ev: dict) -> None:
                 log.exception("absorb page echo")
             log.info("Echo авто-FAQ/icebreaker — mode=bot conv=%s", conv["id"])
         else:
-            # Реальна відповідь з Meta Inbox (власні bot/operator mid уже відсічені attach_echo)
-            from app import debounce
+            # Реальна відповідь з Meta Inbox — бот бачить і зупиняється
             assist.cancel_timer(conv["id"])
             debounce.cancel(conv["id"])
             db.set_mode(conv["id"], "human")
             db.clear_needs_human(conv["id"])
-            log.info("Echo менеджера → mode=human conv=%s", conv["id"])
+            log.info("Echo менеджера → mode=human conv=%s text=%s", conv["id"], (text or "")[:80])
         hub.publish({"type": "message", "conversation_id": conv["id"]})
 
 

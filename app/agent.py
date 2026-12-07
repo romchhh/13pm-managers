@@ -1422,6 +1422,27 @@ async def _try_product_from_context(
         await _reply_size_availability(conv, size, draft)
         return {"handled": True}
 
+    # Заміри вже є — одразу наявність, не питай зріст/вагу вдруге
+    if size or draft.get("height_cm") or draft.get("weight_kg"):
+        if not size and draft.get("height_cm") and draft.get("weight_kg"):
+            fit = sizing.suggest_from_text(
+                f"{draft.get('height_cm')} {draft.get('weight_kg')}"
+            )
+            if fit.get("ok") and fit.get("size"):
+                size = fit["size"]
+                draft["fit_size"] = size
+        if size:
+            draft["items"] = [{
+                "product_id": top["product_id"],
+                "name": top.get("name"),
+                "price": top.get("price"),
+                "quantity": 1,
+                "size": size,
+            }]
+            db.save_draft(conv["id"], draft)
+            await _reply_size_availability(conv, size, draft)
+            return {"handled": True}
+
     db.save_draft(conv["id"], draft)
     await _send_customer_message(
         conv,
@@ -1556,6 +1577,38 @@ async def _handle_payload_shortcuts(conv: dict, text: str, draft: dict, known_si
     for payload, query in _CAT_QUERY.items():
         if payload not in up:
             continue
+        from . import draft_ops
+        draft = draft_ops.sync_draft_product(conv["id"], db.list_messages(conv["id"], limit=20))
+        # Уже є конкретна модель (BRAVO тощо) і йде оформлення — не стрибати на ALPHA
+        if draft.get("interest_product_id") and (
+            draft_ops.order_in_progress(draft)
+            or (
+                (payload == "CAT_PANTS" and re.search(r"штан", (draft.get("interest_product_name") or ""), re.I))
+                or (payload == "CAT_JACKET" and re.search(r"куртк|softshell|wolf", (draft.get("interest_product_name") or ""), re.I))
+                or (payload == "CAT_HOODIE" and re.search(r"худі|кофт|zulu|зулу|charlie", (draft.get("interest_product_name") or ""), re.I))
+                or payload == "CAT_OTHER"
+            )
+        ):
+            draft = draft_ops.ensure_items_from_interest(draft)
+            db.save_draft(conv["id"], draft)
+            size = known_size or draft.get("fit_size")
+            pname = draft.get("interest_product_name") or "модель"
+            if draft.get("phone") and draft.get("delivery_raw") and size:
+                await _send_customer_message(
+                    conv,
+                    f"Беремо {pname}, розмір {size}👌 "
+                    "Дані доставки вже є — оберіть оплату нижче або напишіть, що змінити.",
+                    buttons=_PAY_BTNS,
+                )
+                return {"handled": True}
+            if size:
+                await _reply_size_availability(conv, size, draft, allow_cross_sell=False)
+                return {"handled": True}
+            await _send_customer_message(
+                conv,
+                f"Оформлюємо {pname}👌 Напишіть зріст і вагу — перевірю розмір.",
+            )
+            return {"handled": True}
         draft["interest_category"] = payload
         db.save_draft(conv["id"], draft)
         if payload == "CAT_OTHER":
