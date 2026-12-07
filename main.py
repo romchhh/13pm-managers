@@ -575,7 +575,9 @@ async def handle_echo(ev: dict) -> None:
             log.info("Echo авто-FAQ/icebreaker — mode=bot conv=%s", conv["id"])
         else:
             # Реальна відповідь з Meta Inbox (власні bot/operator mid уже відсічені attach_echo)
+            from app import debounce
             assist.cancel_timer(conv["id"])
+            debounce.cancel(conv["id"])
             db.set_mode(conv["id"], "human")
             db.clear_needs_human(conv["id"])
             log.info("Echo менеджера → mode=human conv=%s", conv["id"])
@@ -595,6 +597,12 @@ async def refresh_profile(conv: dict) -> None:
 
 
 async def auto_reply(conv: dict, text: str, settings: dict) -> None:
+    # Після затримки 10–15с — свіжий стан чату / вікно Meta
+    db.refresh_last_user_message_at(conv["id"])
+    conv = db.get_conversation(conv["id"]) or conv
+    if meta.window_status(conv.get("last_user_message_at")) == "closed":
+        log.info("auto_reply skip: window closed conv=%s", conv.get("id"))
+        return
     history = db.list_messages(conv["id"], limit=40)
     reply = None
     if settings.get("ai_manager_enabled", True) and cfg.openai_api_key:
@@ -665,6 +673,9 @@ async def _finish_outbound(
 ) -> dict:
     """Upload (якщо треба) + send у Meta, оновлення статусу. Безпечно для BackgroundTasks."""
     fresh = db.get_conversation(conv["id"]) or conv
+    healed = db.refresh_last_user_message_at(fresh["id"])
+    fresh = db.get_conversation(conv["id"]) or fresh
+    last_user_ts = healed or fresh.get("last_user_message_at")
     buttons: list[dict] = []
     quick_replies: list[dict] = []
     for a in attachments or []:
@@ -682,24 +693,35 @@ async def _finish_outbound(
         if att_id and att_type:
             mid = await meta.send_attachment(
                 fresh["channel"], fresh["external_id"], att_id, att_type,
-                fresh.get("last_user_message_at"),
+                last_user_ts,
             )
             if text.strip() or buttons or quick_replies:
                 await meta.send_rich_message(
                     fresh["channel"], fresh["external_id"], text.strip(),
                     buttons=buttons, quick_replies=quick_replies,
-                    last_user_ts=fresh.get("last_user_message_at"),
+                    last_user_ts=last_user_ts,
                 )
         else:
             mid = await meta.send_rich_message(
                 fresh["channel"], fresh["external_id"], text,
                 buttons=buttons, quick_replies=quick_replies,
-                last_user_ts=fresh.get("last_user_message_at"),
+                last_user_ts=last_user_ts,
             )
         msg = db.set_message_result(msg_id, "sent", mid=mid)
     except meta.MetaError as e:
         log.warning("Відправка не вдалась (%s): %s", fresh["external_id"], e)
-        msg = db.set_message_result(msg_id, "failed", error=str(e))
+        err = str(e)
+        # Бот: закрите вікно — прибираємо з стрічки, щоб не було «Не надіслано»
+        row = db.get_message(msg_id) if hasattr(db, "get_message") else None
+        sender = (row or {}).get("sender") or ""
+        if "вікно відповіді закрите" in err.lower() and sender in ("bot", ""):
+            try:
+                db.delete_message(msg_id)
+                msg = {"id": msg_id, "status": "dropped", "error": err}
+            except Exception:
+                msg = db.set_message_result(msg_id, "failed", error=err[:300])
+        else:
+            msg = db.set_message_result(msg_id, "failed", error=err[:300])
     except Exception as e:
         log.exception("Відправка зламалась (%s)", fresh["external_id"])
         msg = db.set_message_result(msg_id, "failed", error=str(e))

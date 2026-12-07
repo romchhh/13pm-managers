@@ -88,6 +88,14 @@ async def _send_customer_message(
     from . import automation
 
     fresh = db.get_conversation(conv["id"]) or conv
+    # Після debounce 10–15с — освіжити вікно 24h з реального inbound
+    healed = db.refresh_last_user_message_at(fresh["id"])
+    fresh = db.get_conversation(conv["id"]) or fresh
+    last_user_ts = healed or fresh.get("last_user_message_at")
+    if meta.window_status(last_user_ts) == "closed":
+        log.warning("skip send: window closed conv=%s", fresh["id"])
+        return {"ok": False, "skipped": True, "reason": "window_closed"}
+
     text = guardrails.finalize_output(text or "")
     # Антидубль: Meta Ads / попередній бот уже питали зріст або оплату
     probe = text or ""
@@ -127,19 +135,20 @@ async def _send_customer_message(
         mid = await meta.send_rich_message(
             fresh["channel"], fresh["external_id"], body or "",
             buttons=btns, quick_replies=qr,
-            last_user_ts=fresh.get("last_user_message_at"),
+            last_user_ts=last_user_ts,
         )
         if msg:
             db.set_message_result(msg["id"], "sent", mid=mid)
     except Exception as e:
         err = str(e)
+        # Закрите вікно / тимчасові Meta-збої — не смітимо «Не надіслано» в стрічці
+        drop = drop_on_fail or ("вікно відповіді закрите" in err.lower())
         if msg:
-            if drop_on_fail:
-                # Проактивний follow-up: не лишаємо «Не надіслано» у стрічці
+            if drop:
                 db.delete_message(msg["id"])
             else:
                 db.set_message_result(msg["id"], "failed", error=err[:300])
-        return {"ok": False, "error": err, "dropped": bool(drop_on_fail)}
+        return {"ok": False, "error": err, "dropped": bool(drop)}
     finally:
         if _notify:
             _notify(conv["id"])

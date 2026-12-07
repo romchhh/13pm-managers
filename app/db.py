@@ -502,6 +502,32 @@ def count_out(conv_id: int) -> int:
         ).fetchone()[0]
 
 
+def last_inbound_ts(conv_id: int) -> int | None:
+    """Unix ts останнього inbound — для вікна Meta 24h."""
+    with conn() as c:
+        row = c.execute(
+            "SELECT MAX(created_at) FROM messages WHERE conversation_id=? AND direction='in'",
+            (conv_id,),
+        ).fetchone()
+    val = row[0] if row else None
+    return int(val) if val else None
+
+
+def refresh_last_user_message_at(conv_id: int) -> int | None:
+    """Підтягує last_user_message_at з фактичного inbound (після debounce / race)."""
+    ts = last_inbound_ts(conv_id)
+    if not ts:
+        return None
+    with conn() as c:
+        c.execute(
+            "UPDATE conversations SET last_user_message_at=CASE "
+            "WHEN last_user_message_at IS NULL OR last_user_message_at<? THEN ? "
+            "ELSE last_user_message_at END WHERE id=?",
+            (ts, ts, conv_id),
+        )
+    return ts
+
+
 def last_bot_ts(conv_id: int) -> int:
     with conn() as c:
         row = c.execute(
