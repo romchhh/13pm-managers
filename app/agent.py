@@ -1696,17 +1696,37 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
     from . import assist, automation, humanize, retail
 
     draft_early = db.get_draft(conv["id"])
-    # Після ТТН / «дякуємо за замовлення» — мовчимо на «хорошо/ок», не пушимо товари
-    if automation.order_fulfilled(draft_early) or automation.recent_shipment_outbound(history):
-        if humanize.is_soft_ack(text) or _is_polite_close(text):
-            return {"handled": True}
+    post_ship = automation.order_fulfilled(draft_early) or automation.recent_shipment_outbound(history)
+    # Після ТТН — відповідаємо по контексту (статус/FAQ/нове замовлення), без пушу каталогу
+    if post_ship:
         reason = handoff.detect(text)
         if reason:
             await _escalate(conv, reason)
             return {"handled": True}
-        # Інше після відправки — менеджеру, без каталогу
-        if (conv.get("mode") or "bot") == "bot":
-            db.set_mode(conv["id"], "human")
+        shipped = retail.post_shipment_reply(text, draft_early)
+        if shipped and shipped.get("send"):
+            await _send_customer_message(
+                conv,
+                shipped["send"],
+                buttons=shipped.get("buttons"),
+                quick_replies=shipped.get("quick_replies"),
+            )
+            # Нове замовлення після ТТН — скидаємо блок продажів у draft
+            if shipped.get("allow_sales"):
+                d = db.get_draft(conv["id"])
+                d.pop("shipment_by_manager", None)
+                d.pop("ttn_notified", None)
+                d.pop("order_thanks_sent", None)
+                d.pop("fit_size", None)  # не тягнути старий розмір у новий продаж
+                d.pop("items", None)
+                db.save_draft(conv["id"], d)
+            return {"handled": True}
+        # Неясне після відправки — коротко, без товарів
+        await _send_customer_message(
+            conv,
+            "Ваше замовлення вже в роботі / відправлене 📦 "
+            "Можу підказати по ТТН, доставці чи допомогти з новим замовленням — напишіть, що потрібно.",
+        )
         return {"handled": True}
 
     redirect = humanize.off_topic_redirect(text, history, draft_early)

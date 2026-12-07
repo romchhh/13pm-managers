@@ -529,24 +529,12 @@ async def handle_event(ev: dict) -> None:
         if not settings["auto_reply_enabled"]:
             log.info("Авто відповідь вимкнена в налаштуваннях")
         elif reply_text and (fresh.get("mode") == "bot" or assist_ok):
-            from app import debounce, humanize
-            # Після ТТН менеджера — не відповідати на «ок/хорошо» і не пушити каталог
-            if assist.shipment_owned_by_manager(fresh["id"]):
-                soft = humanize.is_soft_ack(reply_text) or bool(
-                    re.search(r"дякую|спасибі|спасибо|хорошо|ладно", reply_text or "", re.I)
-                )
-                if soft or not assist_ok:
-                    log.info("Skip auto_reply after shipment conv=%s", fresh["id"])
-                    debounce.cancel(fresh["id"])
-                else:
-                    # Скарга / питання по ТТН — лишаємо human, без бота
-                    log.info("Skip bot after shipment (keep human) conv=%s", fresh["id"])
-                    debounce.cancel(fresh["id"])
-            else:
-                async def _run(merged: str, _conv=fresh, _settings=settings):
-                    await auto_reply(_conv, merged, _settings)
+            from app import debounce
 
-                await debounce.schedule(fresh["id"], reply_text, _run)
+            async def _run(merged: str, _conv=fresh, _settings=settings):
+                await auto_reply(_conv, merged, _settings)
+
+            await debounce.schedule(fresh["id"], reply_text, _run)
     except Exception:
         log.exception("Помилка обробки події %s", ev)
 
@@ -577,7 +565,7 @@ async def handle_echo(ev: dict) -> None:
     )
     if msg:
         atts = ev.get("attachments") or []
-        # ТТН / картка НП / «дякуємо за замовлення» від менеджера — завжди human, бот мовчить
+        # ТТН / картка НП від менеджера — human + прапорці (бот потім лише по контексту, без продажів)
         if automation.is_shipment_message(text, atts):
             from app import debounce
             assist.cancel_timer(conv["id"])
@@ -588,7 +576,7 @@ async def handle_echo(ev: dict) -> None:
                 automation.mark_shipment_handled(conv["id"], text=text)
             except Exception:
                 log.exception("mark shipment")
-            log.info("Echo відправка/ТТН → mode=human conv=%s", conv["id"])
+            log.info("Echo відправка/ТТН → mode=human + draft flags conv=%s", conv["id"])
         # Авто-привітання / FAQ / commerce з реклами — лишаємо бота і запамʼятовуємо контекст.
         elif automation.is_automated_page_echo(text):
             if (db.get_conversation(conv["id"]) or {}).get("mode") != "bot":

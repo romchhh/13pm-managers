@@ -196,7 +196,7 @@ def manager_still_silent(history: list[dict]) -> tuple[bool, dict | None]:
 
 
 def shipment_owned_by_manager(conv_id: int, history: list[dict] | None = None, draft: dict | None = None) -> bool:
-    """Після ТТН / «дякуємо за замовлення» від менеджера бот не перехоплює діалог."""
+    """Чи вже була відправка/ТТН (менеджер або бот) — для контексту, не для глушіння бота."""
     from . import automation
 
     draft = draft if draft is not None else db.get_draft(conv_id)
@@ -210,14 +210,11 @@ def should_assist_now(conv: dict, text: str, history: list[dict] | None = None) 
     """Чи бот має відповісти прямо зараз (навіть якщо mode=human).
 
     Дані замовлення / заміри — одразу. Інше в human — після MANAGER_SILENT_SEC.
-    Після ТТН менеджера — ніколи (поки менеджер сам не поверне 🤖 Бот).
+    Після ТТН бот може відповісти по контексту (статус/FAQ), але не під час активної відповіді менеджера.
     """
     history = history if history is not None else db.list_messages(conv["id"], limit=30)
     text = (text or "").strip()
     atts_only = (not text) and bool(_last_in(history) and (_last_in(history) or {}).get("attachments"))
-
-    if shipment_owned_by_manager(conv["id"], history):
-        return False
 
     # База: дані замовлення / заміри — завжди можна відповісти (і вночі теж)
     if text and looks_like_order_details(text, history):
@@ -314,8 +311,6 @@ _WAITING_CTA = re.compile(
 def needs_client_followup(conv: dict, history: list[dict] | None = None) -> bool:
     # Follow-up лише коли чат веде бот — не турбуємо human-діалог
     if (conv.get("mode") or "bot") != "bot":
-        return False
-    if shipment_owned_by_manager(conv["id"], history):
         return False
     # Лише у відкритому 24h RESPONSE-вікні (без HUMAN_AGENT / без closed)
     from . import meta as meta_api
@@ -414,8 +409,6 @@ def evaluate_takeover(conv_id: int) -> dict[str, Any] | None:
     """Перевірка перед takeover: mode=human, тиша ≥1хв, є текст/вкладення."""
     conv = db.get_conversation(conv_id)
     if not conv or (conv.get("mode") or "bot") != "human":
-        return None
-    if shipment_owned_by_manager(conv_id):
         return None
     history = db.list_messages(conv_id, limit=30)
     silent, last_in = manager_still_silent(history)

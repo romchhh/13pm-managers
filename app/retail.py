@@ -414,6 +414,80 @@ def greeting_reply(name: str = "Максим") -> str:
     )
 
 
+_TRACKING_ASK = re.compile(
+    r"де\s+посилк|де\s+замовлен|статус|трек|ттн|накладн|коли\s+прийде|"
+    r"коли\s+буде|відстеж|tracking|де\s+моя",
+    re.I,
+)
+_NEW_ORDER_AFTER = re.compile(
+    r"ще\s+(одн|раз|хочу)|інш(у|ий|е)\s+(модель|куртк|штан|худі)|"
+    r"хочу\s+замовити\s+ще|новий\s+заказ|ще\s+замов",
+    re.I,
+)
+
+
+def post_shipment_intent(text: str) -> str:
+    """Після ТТН: soft_ack | tracking | new_order | faq | other."""
+    t = (text or "").strip()
+    if not t:
+        return "other"
+    from . import humanize
+    if humanize.is_soft_ack(t):
+        return "soft_ack"
+    if _TRACKING_ASK.search(t):
+        return "tracking"
+    if _NEW_ORDER_AFTER.search(t):
+        return "new_order"
+    intent = classify_intent(t)
+    if intent and intent.startswith("faq_"):
+        return "faq"
+    if intent in ("greeting",):
+        return "soft_ack"
+    return "other"
+
+
+def post_shipment_reply(text: str, draft: dict | None) -> dict | None:
+    """Відповідь після відправки: по контексту, без продажів каталогу."""
+    kind = post_shipment_intent(text)
+    d = draft or {}
+    ttn = (d.get("ttn") or "").strip()
+    if kind == "soft_ack":
+        return {
+            "send": style.PHRASES.get("shipped_ack")
+            or "Дякуємо 👌 Якщо щось по посилках — пишіть.",
+            "kind": kind,
+        }
+    if kind == "tracking":
+        if ttn:
+            return {
+                "send": (style.PHRASES.get("shipped_tracking") or "ТТН: {ttn}").format(ttn=ttn),
+                "kind": kind,
+                "buttons": [{
+                    "type": "web_url",
+                    "title": "Відстежити",
+                    "url": f"https://novaposhta.ua/tracking/{ttn}",
+                }],
+            }
+        return {
+            "send": style.PHRASES.get("shipped_tracking_no_ttn")
+            or "Посилка вже відправлена 📦 ТТН має бути в повідомленні вище.",
+            "kind": kind,
+        }
+    if kind == "new_order":
+        return {
+            "send": style.PHRASES.get("shipped_new_order")
+            or "Звісно 👌 Що підібрати далі — штани, куртку чи худі?",
+            "kind": kind,
+            "quick_replies": style.PRODUCT_QUICK,
+            "allow_sales": True,
+        }
+    if kind == "faq":
+        body = faq_reply(text)
+        if body:
+            return {"send": body, "kind": kind}
+    return None
+
+
 def should_followup(draft: dict | None) -> bool:
     """Follow-up лише коли вже був інтерес до замовлення, не на простому browse."""
     stage = order_stage(draft)
