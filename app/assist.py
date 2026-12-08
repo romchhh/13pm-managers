@@ -391,12 +391,18 @@ def needs_client_followup(conv: dict, history: list[dict] | None = None) -> bool
         return False
     if _NO_FOLLOWUP_OUT.search(out_text):
         return False
-    # Вже питали «актуально» у цьому чаті — не повторювати
-    for m in history[-8:]:
-        if m.get("direction") == "out" and "актуально" in (m.get("text") or "").lower():
+    # Вже питали follow-up / «актуально» у цьому чаті — не повторювати
+    for m in history[-12:]:
+        if m.get("direction") != "out":
+            continue
+        low_m = (m.get("text") or "").lower()
+        if "актуально" in low_m or "якщо зручно" in low_m and "відділення" in low_m:
             return False
     # Вже є чіткий CTA / питання («Бажаєте замовити?») — другий пінг не потрібен
     if _WAITING_CTA.search(out_text) or out_text.rstrip().endswith("?"):
+        return False
+    # Чекаємо заміри — не спамити
+    if "зріст" in low and "ваг" in low:
         return False
     return True
 
@@ -417,7 +423,7 @@ def mark_followup_blocked(conv_id: int, reason: str = "") -> None:
 
 def followup_text() -> str:
     return style.PHRASES.get("followup") or (
-        "Підкажіть, чи актуально ще? Можу допомогти з розміром або оформленням 👌"
+        "Якщо зручно — напишіть ПІБ, телефон і відділення НП, оформлю відправку 👌"
     )
 
 

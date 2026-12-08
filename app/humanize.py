@@ -162,10 +162,13 @@ def measures_ack(*, product_name: str | None = None) -> str:
 
 
 def should_repeat_icebreaker_nudge(history: list[dict], text: str) -> bool:
-    """Другий клік «підібрати розмір» після Meta FAQ — мʼякий пінг, не третє «зріст/вага»."""
+    """Другий клік icebreaker — максимум один мʼякий пінг, далі тиша."""
     from . import automation
 
     if not automation.is_size_icebreaker(text or ""):
+        return False
+    # Уже просили заміри в чаті — не пінгувати взагалі
+    if automation.recently_asked_measurements(history):
         return False
     n = 0
     for m in history:
@@ -173,7 +176,8 @@ def should_repeat_icebreaker_nudge(history: list[dict], text: str) -> bool:
             continue
         if automation.is_size_icebreaker(m.get("text") or ""):
             n += 1
-    return n >= 2
+    # Лише рівно на 2-му кліку; 3+ — мовчати
+    return n == 2
 
 
 def llm_human_hints(draft: dict | None, history: list[dict]) -> str:
@@ -192,4 +196,12 @@ def llm_human_hints(draft: dict | None, history: list[dict]) -> str:
         lines.append(f"- Останнє вихідне в чаті: «{last}» — не повторюй той самий CTA.")
     if (draft or {}).get("meta_asked_size"):
         lines.append("- Meta вже просила параметри — не питай зріст/вагу вдруге; чекай цифри або відповідай по суті.")
+    if (draft or {}).get("fit_size"):
+        lines.append(
+            f"- Розмір уже є: {(draft or {}).get('fit_size')}. "
+            "НЕ питай зріст/вагу. Далі — модель/наявність/ПІБ+телефон+НП."
+        )
+    if (draft or {}).get("out_of_range_notified"):
+        lines.append("- Клієнт поза розмірним рядом — не пропонуй 4XL як «підійде», лише мʼяка допомога/менеджер.")
+    lines.append("- Не пиши «актуально ще?» і не повторюй ту саму фразу двічі підряд.")
     return "\n".join(lines)

@@ -1415,6 +1415,12 @@ async def _try_product_from_context(
     price = top.get("price")
     price_bit = f" — {price} грн" if price else ""
 
+    # Літера в повідомленні («чи є M?») — одразу наявність, без зріст/вага
+    if not size:
+        sm = re.search(r"\b(XS|S|M|L|XL|XXL|2XL|3XL|4XL)\b", inbound, re.I)
+        if sm:
+            size = inventory.normalize_size(sm.group(1))
+
     # Розмір уже є — тоді items + check_stock
     if size:
         items = [{
@@ -1425,20 +1431,34 @@ async def _try_product_from_context(
             "size": size,
         }]
         draft["items"] = items
+        draft["fit_size"] = size
         db.save_draft(conv["id"], draft)
-        await _reply_size_availability(conv, size, draft)
+        await _reply_size_availability(conv, size, draft, allow_cross_sell=False)
         return {"handled": True}
 
     # Заміри вже є — одразу наявність, не питай зріст/вагу вдруге
-    if size or draft.get("height_cm") or draft.get("weight_kg"):
-        if not size and draft.get("height_cm") and draft.get("weight_kg"):
+    if draft.get("height_cm") or draft.get("weight_kg") or draft.get("ua_size"):
+        if draft.get("height_cm") and draft.get("weight_kg"):
             fit = sizing.suggest_from_text(
                 f"{draft.get('height_cm')} {draft.get('weight_kg')}"
             )
-            if fit.get("ok") and fit.get("size"):
-                size = fit["size"]
-                draft["fit_size"] = size
-        if size:
+        elif draft.get("ua_size"):
+            fit = sizing.recommend(ua_size=int(draft["ua_size"]))
+        else:
+            fit = {}
+        if fit.get("out_of_range"):
+            draft["out_of_range_notified"] = True
+            db.save_draft(conv["id"], draft)
+            await _send_customer_message(
+                conv,
+                fit.get("say")
+                or style.PHRASES.get("size_too_big")
+                or "Зараз максимум 4XL — для ваших параметрів може бути малий.",
+            )
+            return {"handled": True}
+        if fit.get("ok") and fit.get("size"):
+            size = fit["size"]
+            draft["fit_size"] = size
             draft["items"] = [{
                 "product_id": top["product_id"],
                 "name": top.get("name"),
@@ -1447,14 +1467,13 @@ async def _try_product_from_context(
                 "size": size,
             }]
             db.save_draft(conv["id"], draft)
-            await _reply_size_availability(conv, size, draft)
+            await _reply_size_availability(conv, size, draft, allow_cross_sell=False)
             return {"handled": True}
 
     db.save_draft(conv["id"], draft)
     # Сторінка/менеджер уже просили зріст — лише фіксуємо модель, без другого запиту
     from . import automation as _auto
-    hist = db.list_messages(conv["id"], limit=10)
-    if _auto.recently_asked_measurements(hist) or draft.get("meta_asked_size"):
+    if not _auto.should_ask_measurements(conv["id"], draft):
         return {"handled": True}
     await _send_customer_message(
         conv,
@@ -1724,7 +1743,9 @@ async def _handle_payload_shortcuts(conv: dict, text: str, draft: dict, known_si
             db.save_draft(conv["id"], draft)
             await _send_customer_message(conv, body)
             return {"handled": True}
-        await _send_customer_message(conv, style.PHRASES["size_ask_fast"])
+        from . import automation as _auto_cat
+        if _auto_cat.should_ask_measurements(conv["id"], draft):
+            await _send_customer_message(conv, style.PHRASES["size_ask_fast"])
         return {"handled": True}
 
     # Розмір кнопкою
@@ -2000,6 +2021,8 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
             draft_now["weight_kg"] = inbound_parsed["weight_kg"]
         if waist_now:
             draft_now["waist_cm"] = waist_now
+        if inbound_parsed.get("ua_size"):
+            draft_now["ua_size"] = inbound_parsed["ua_size"]
         db.save_draft(conv["id"], draft_now)
         if already:
             await _send_customer_message(
@@ -2030,9 +2053,18 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
         sz = inventory.normalize_size(sm.group(1)) if sm else known_size
         if not draft_now.get("interest_product_id") and not (draft_now.get("items") or []):
             # Icebreaker «чи є мій розмір» після Meta FAQ — не дублюємо CTA
-            if automation.recently_asked_measurements(history) or draft_now.get("meta_asked_size"):
+            if not automation.should_ask_measurements(conv["id"], draft_now):
+                if known_size:
+                    await _send_customer_message(
+                        conv,
+                        (style.PHRASES.get("size_already_known") or style.PHRASES["clarify_product_sized"]).format(
+                            size=known_size
+                        ),
+                        quick_replies=style.PRODUCT_QUICK,
+                    )
+                    return {"handled": True}
                 if humanize.should_repeat_icebreaker_nudge(history, inbound_text) and not db.has_recent_outbound(
-                    conv["id"], 180,
+                    conv["id"], 300,
                 ):
                     await _send_customer_message(conv, style.PHRASES["waiting_measures"])
                 return {"handled": True}
@@ -2044,6 +2076,8 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
             )
             return {"handled": True}
         if not sz:
+            if not automation.should_ask_measurements(conv["id"], draft_now):
+                return {"handled": True}
             await _send_customer_message(
                 conv,
                 style.PHRASES.get("stock_need_size")
@@ -2129,14 +2163,31 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
 
     # Кнопка / icebreaker / прохання підібрати — без LLM.
     if _wants_size_help(text) and not parsed_now.get("complete"):
-        if known_size:
-            await _reply_size_availability(conv, known_size, draft_now)
-            return {"handled": True}
-        # Meta Ads / page уже попросили зріст — мовчимо, інакше подвійне «напишіть зріст».
         from . import automation
-        if automation.recently_asked_measurements(history) or draft_now.get("meta_asked_size"):
+        if known_size:
+            # Уже підібрали — не питай зріст знову
+            if draft_now.get("interest_product_id") or (draft_now.get("items") or []):
+                await _reply_size_availability(conv, known_size, draft_now, allow_cross_sell=False)
+            else:
+                await _send_customer_message(
+                    conv,
+                    (style.PHRASES.get("size_already_known") or style.PHRASES["clarify_product_sized"]).format(
+                        size=known_size
+                    ),
+                    quick_replies=style.PRODUCT_QUICK,
+                )
+            return {"handled": True}
+        if draft_now.get("out_of_range_notified"):
+            await _send_customer_message(
+                conv,
+                style.PHRASES.get("out_of_range_again")
+                or "Так, поки максимум 4XL. Можу ще підказати по моделях до 4XL 👌",
+            )
+            return {"handled": True}
+        # Meta Ads / page уже попросили зріст — мовчимо (макс. один мʼякий пінг).
+        if not automation.should_ask_measurements(conv["id"], draft_now):
             if humanize.should_repeat_icebreaker_nudge(history, text) and not db.has_recent_outbound(
-                conv["id"], 180,
+                conv["id"], 300,
             ):
                 await _send_customer_message(conv, style.PHRASES["waiting_measures"])
             return {"handled": True}

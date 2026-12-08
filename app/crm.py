@@ -1,6 +1,7 @@
 """LP-CRM: замовлення (вхідний ключ) + каталог/залишки (вихідний ключ)."""
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from typing import Any
@@ -17,13 +18,13 @@ _SIZE_TOKEN = re.compile(
     r"(?<![a-zа-яіїєґ])(4xl|3xl|2xl|xxl|xl|xs|s|m|l)(?![a-zа-яіїєґ])",
     re.I,
 )
-# Реальний каталог LP-CRM: категорії → getProductsByCategory (getProducts.html часто порожній).
+_SIZE_ORDER = ("XS", "S", "M", "L", "XL", "2XL", "3XL", "4XL")
+_DEMO_CATEGORY_IDS = {"1", "2", "3", "4"}  # старі демо-категорії vividmotor
 
 
 def crm_base_url() -> str:
     raw = (cfg.lp_crm_api_url or "").strip()
     if raw:
-        # https://host/api/addNewOrder.html → https://host/
         if "/api/" in raw:
             return raw.split("/api/", 1)[0].rstrip("/") + "/"
         parsed = urlparse(raw)
@@ -40,50 +41,64 @@ def _incoming_key() -> str:
     return (cfg.lp_crm_api_key or "").strip()
 
 
-async def _post(path: str, data: dict[str, Any], *, key: str | None = None) -> dict:
-    import asyncio
-
+async def _post(
+    path: str,
+    data: dict[str, Any],
+    *,
+    key: str | None = None,
+    client: httpx.AsyncClient | None = None,
+) -> dict:
     token = (key or _outgoing_key()).strip()
     if not token:
         return {"ok": False, "error": "LP-CRM ключ не налаштований"}
     url = urljoin(crm_base_url(), f"api/{path.lstrip('/')}")
     form = {"key": token, **{k: str(v) for k, v in data.items() if v is not None}}
     last: dict[str, Any] = {"ok": False, "error": "немає відповіді", "url": url}
+
+    async def _once(c: httpx.AsyncClient) -> tuple[int, Any, str]:
+        r = await c.post(url, data=form)
+        text = r.text or ""
+        try:
+            payload = r.json()
+        except Exception:
+            payload = {"raw": text[:2000]} if text else {}
+        return r.status_code, payload, text
+
     for attempt in range(3):
         try:
-            async with httpx.AsyncClient(timeout=45.0, follow_redirects=True) as c:
-                r = await c.post(url, data=form)
-                text = r.text or ""
-                try:
-                    payload = r.json()
-                except Exception:
-                    payload = {"raw": text[:2000]}
+            if client is not None:
+                status_code, payload, _text = await _once(client)
+            else:
+                async with httpx.AsyncClient(timeout=45.0, follow_redirects=True) as c:
+                    status_code, payload, _text = await _once(c)
         except httpx.HTTPError as e:
             return {"ok": False, "error": str(e), "url": url}
-        if r.status_code == 429:
+        if status_code == 429:
             last = {"ok": False, "error": "HTTP 429 Too Many Requests", "status_code": 429, "url": url}
-            await asyncio.sleep(2.5 * (attempt + 1))
+            await asyncio.sleep(2.0 * (attempt + 1))
             continue
-        ok = r.status_code < 400
+        ok = status_code < 400
         if isinstance(payload, dict):
             status = str(payload.get("status") or "").lower()
             if status in {"error", "err", "fail", "failed"}:
                 ok = False
             msg = payload.get("message") or payload.get("error") or ""
             if msg and not ok:
+                if isinstance(msg, list):
+                    msg = "; ".join(str(x) for x in msg)
                 return {
                     "ok": False,
                     "error": str(msg)[:300],
-                    "status_code": r.status_code,
+                    "status_code": status_code,
                     "url": url,
                     "payload": payload,
                 }
         return {
             "ok": ok,
-            "status_code": r.status_code,
+            "status_code": status_code,
             "url": url,
             "payload": payload,
-            "error": None if ok else f"HTTP {r.status_code}",
+            "error": None if ok else f"HTTP {status_code}",
         }
     return last
 
@@ -97,12 +112,12 @@ def _as_list(payload: Any) -> list[dict]:
         raw = payload.get(key)
         if isinstance(raw, list):
             return [x for x in raw if isinstance(x, dict)]
+        if isinstance(raw, dict) and (raw.get("id") or raw.get("name") or raw.get("product_id")):
+            return [raw]
         if isinstance(raw, dict):
-            # інколи map id→product
             vals = [v for v in raw.values() if isinstance(v, dict)]
             if vals:
                 return vals
-    # один товар
     if payload.get("id") or payload.get("product_id") or payload.get("name"):
         return [payload]
     return []
@@ -152,15 +167,30 @@ def _avail(quantity: Any, reserved: Any = None) -> int:
     return max(0, int(q) - int(r))
 
 
+def _sort_sizes(sizes: list[dict]) -> list[dict]:
+    rank = {s: i for i, s in enumerate(_SIZE_ORDER)}
+    return sorted(
+        sizes,
+        key=lambda x: rank.get(str(x.get("label") or "").upper(), 50 + len(str(x.get("label") or ""))),
+    )
+
+
+def _sizes_in_stock(product: dict) -> list[dict]:
+    out = []
+    for s in _sort_sizes(list(product.get("sizes") or [])):
+        st = int(s.get("stock") or 0)
+        if st > 0 and s.get("label"):
+            out.append({"label": s["label"], "stock": st})
+    return out
+
+
 def normalize_crm_product(raw: dict, *, category_name: str = "") -> dict | None:
     """Привести запис CRM до формату локального каталогу."""
     from . import inventory
 
     pid = _num(_pick(raw, "product_id", "id", "productId", "goods_id"))
     name = str(_pick(raw, "name", "product_name", "title", "goods") or "").strip()
-    if not pid and not name:
-        return None
-    if not pid:
+    if not pid or not name:
         return None
     price = _num(_pick(raw, "price", "cost", "sum", "product_price")) or 0
     stock = _avail(
@@ -173,6 +203,7 @@ def normalize_crm_product(raw: dict, *, category_name: str = "") -> dict | None:
         size = inventory.normalize_size(str(size_raw))
     if not size:
         size = _extract_size_from_name(name)
+
     sizes: list[dict] = []
     size_map: dict[str, int] = {}
     sub_map: dict[str, int] = {}
@@ -185,7 +216,10 @@ def normalize_crm_product(raw: dict, *, category_name: str = "") -> dict | None:
             ns = inventory.normalize_size(str(label)) if label else None
             if not ns:
                 continue
-            st = _avail(_pick(v, "quantity", "stock", "remaining", "balance", "count"), _pick(v, "reserved"))
+            st = _avail(
+                _pick(v, "quantity", "stock", "remaining", "balance", "count"),
+                _pick(v, "reserved"),
+            )
             existing = next((x for x in sizes if x.get("label") == ns), None)
             if existing:
                 existing["stock"] = max(int(existing.get("stock") or 0), st)
@@ -193,14 +227,15 @@ def normalize_crm_product(raw: dict, *, category_name: str = "") -> dict | None:
                 sizes.append({"label": ns, "stock": st})
             sub_id = _num(_pick(v, "sub_id", "id"))
             if sub_id is not None:
-                size_map[ns] = int(pid)  # замовлення йде на product_id + sub
+                size_map[ns] = int(pid)
                 sub_map[ns] = int(sub_id)
     if size and not sizes:
         sizes = [{"label": size, "stock": stock}]
         size_map[size] = int(pid)
+    sizes = _sort_sizes(sizes)
     if sizes:
         stock = sum(int(s.get("stock") or 0) for s in sizes)
-    in_stock = stock > 0
+
     photo = _pick(raw, "photo", "image", "img", "picture", "thumbnail")
     images = [photo] if isinstance(photo, str) and photo else []
     category = category_name or str(
@@ -208,14 +243,19 @@ def normalize_crm_product(raw: dict, *, category_name: str = "") -> dict | None:
     )
     article = str(_pick(raw, "article", "sku", "vendor_code", "code", "model") or "")
     color = str(_pick(raw, "color") or "").strip()
+    old = _num(_pick(raw, "old_price", "price_old"))
+    spec = _num(_pick(raw, "spec_price"))
+    if spec is not None and spec > 0 and spec != price:
+        old = old or spec
+
     return {
         "id": int(pid),
         "slug": f"crm-{pid}",
         "name": name or f"Товар {pid}",
         "price": int(price),
-        "old_price": _num(_pick(raw, "old_price", "price_old", "spec_price")) or None,
+        "old_price": old,
         "stock": int(stock or 0),
-        "in_stock": in_stock,
+        "in_stock": int(stock or 0) > 0,
         "category": category,
         "sizes": sizes,
         "description": str(_pick(raw, "description", "desc", "comment") or "")[:4000],
@@ -224,6 +264,7 @@ def normalize_crm_product(raw: dict, *, category_name: str = "") -> dict | None:
         "facts": {
             "article": article,
             "crm_product_id": int(pid),
+            "crm_category_id": str(_pick(raw, "category_id") or ""),
             "source": "lp_crm",
             "size_hint": size,
             "size_map": size_map,
@@ -238,28 +279,44 @@ def normalize_crm_product(raw: dict, *, category_name: str = "") -> dict | None:
 
 
 def merge_size_variants(products: list[dict]) -> list[dict]:
-    """Зібрати «BRAVO S/M/L» з окремих CRM-позицій в один товар з sizes[]."""
+    """Зібрати окремі SKU «MODEL S/M/L» в один товар. Товари з subs не чіпаємо."""
     groups: dict[str, dict] = {}
     order: list[str] = []
     for p in products:
-        name = p.get("name") or ""
-        size = (p.get("facts") or {}).get("size_hint") or (
-            (p.get("sizes") or [{}])[0].get("label") if p.get("sizes") else None
-        )
-        base = _base_name(name, size)
+        facts_in = dict(p.get("facts") or {})
+        has_subs = bool(facts_in.get("sub_map"))
+        sizes = list(p.get("sizes") or [])
+        # мерджимо лише однорозмірні рядки без сітки subs
+        size = None
+        if not has_subs and len(sizes) <= 1:
+            size = facts_in.get("size_hint") or (sizes[0].get("label") if sizes else None)
+        if has_subs or not size:
+            key = f"id:{p['id']}"
+            item = dict(p)
+            item["sizes"] = _sort_sizes(sizes)
+            item["facts"] = facts_in
+            groups[key] = item
+            order.append(key)
+            continue
+
+        base = _base_name(p.get("name") or "", size)
         key = base.lower()
         if key not in groups:
             groups[key] = dict(p)
             groups[key]["name"] = base
-            groups[key]["sizes"] = list(p.get("sizes") or [])
-            facts = dict(groups[key].get("facts") or {})
+            groups[key]["sizes"] = _sort_sizes(sizes)
+            facts = dict(facts_in)
             facts["crm_ids"] = [p["id"]]
-            facts["size_map"] = {size: p["id"]} if size else {}
+            facts["size_map"] = {size: p["id"]}
+            # зберегти sub_map якщо був
+            if facts_in.get("sub_map"):
+                facts["sub_map"] = dict(facts_in["sub_map"])
             groups[key]["facts"] = facts
             order.append(key)
             continue
+
         g = groups[key]
-        for s in p.get("sizes") or []:
+        for s in sizes:
             label = s.get("label")
             if not label:
                 continue
@@ -268,14 +325,16 @@ def merge_size_variants(products: list[dict]) -> list[dict]:
                 existing["stock"] = max(int(existing.get("stock") or 0), int(s.get("stock") or 0))
             else:
                 g["sizes"].append(dict(s))
+        g["sizes"] = _sort_sizes(g["sizes"])
         g["stock"] = sum(int(s.get("stock") or 0) for s in g["sizes"])
         g["in_stock"] = g["stock"] > 0
         facts = g.setdefault("facts", {})
         ids = set(facts.get("crm_ids") or [g["id"]])
         ids.add(p["id"])
         facts["crm_ids"] = sorted(ids)
-        if size:
-            facts.setdefault("size_map", {})[size] = p["id"]
+        facts.setdefault("size_map", {})[size] = p["id"]
+        for sk, sv in (facts_in.get("sub_map") or {}).items():
+            facts.setdefault("sub_map", {})[sk] = sv
     return [groups[k] for k in order]
 
 
@@ -288,48 +347,68 @@ def _walk_categories(items: list[dict] | None) -> list[tuple[str, str]]:
         name = str(it.get("name") or "").strip()
         if cid:
             out.append((cid, name))
-        out.extend(_walk_categories(it.get("subcategories") if isinstance(it.get("subcategories"), list) else None))
+        subs = it.get("subcategories")
+        if isinstance(subs, list):
+            out.extend(_walk_categories(subs))
     return out
 
 
 async def fetch_products() -> dict:
     """Каталог LP-CRM: категорії → товари з розмірами (subs) і quantity."""
-    import asyncio
+    async with httpx.AsyncClient(timeout=45.0, follow_redirects=True) as client:
+        cats = await _post("getCategories.html", {}, key=_outgoing_key(), client=client)
+        if not cats.get("ok"):
+            return {"ok": False, "error": cats.get("error") or "getCategories failed", "products": []}
+        payload = cats.get("payload") if isinstance(cats.get("payload"), dict) else {}
+        cat_list = payload.get("data") if isinstance(payload.get("data"), list) else []
+        categories = _walk_categories(cat_list)
+        if not categories:
+            return {"ok": False, "error": "CRM: немає категорій", "products": []}
 
-    cats = await _post("getCategories.html", {}, key=_outgoing_key())
-    if not cats.get("ok"):
-        err = cats.get("error") or "getCategories failed"
-        return {"ok": False, "error": err, "products": []}
-    payload = cats.get("payload") if isinstance(cats.get("payload"), dict) else {}
-    cat_list = payload.get("data") if isinstance(payload.get("data"), list) else []
-    categories = _walk_categories(cat_list)
-    if not categories:
-        return {"ok": False, "error": "CRM: немає категорій", "products": []}
+        # 2 паралельні запити + повтор для категорій, що впали на 429
+        sem = asyncio.Semaphore(2)
+
+        async def _cat(cid: str, cname: str) -> tuple[str, str, dict]:
+            async with sem:
+                res = await _post(
+                    "getProductsByCategory.html",
+                    {"category_id": cid},
+                    key=_outgoing_key(),
+                    client=client,
+                )
+                await asyncio.sleep(0.4)
+                return cid, cname, res
+
+        results = list(await asyncio.gather(*[_cat(cid, cname) for cid, cname in categories]))
+        failed = [(cid, cname) for cid, cname, res in results if not res.get("ok")]
+        if failed:
+            await asyncio.sleep(2.0)
+            retries = await asyncio.gather(*[_cat(cid, cname) for cid, cname in failed])
+            by_id = {cid: (cname, res) for cid, cname, res in results}
+            for cid, cname, res in retries:
+                by_id[cid] = (cname, res)
+            results = [(cid, cname, res) for cid, (cname, res) in by_id.items()]
 
     products: list[dict] = []
     seen: set[int] = set()
     last_err = None
-    for cid, cname in categories:
-        res = await _post("getProductsByCategory.html", {"category_id": cid}, key=_outgoing_key())
+    for cid, cname, res in results:
         if not res.get("ok"):
             last_err = res.get("error") or last_err
-            # порожня категорія — нормально
-            await asyncio.sleep(0.35)
             continue
-        rows = _as_list(res.get("payload"))
-        for raw in rows:
+        for raw in _as_list(res.get("payload")):
             norm = normalize_crm_product(raw, category_name=cname)
             if not norm:
                 continue
-            # status "0" у LP-CRM часто = вимкнений/демо
             status = str((norm.get("facts") or {}).get("crm_status") or "")
-            if status == "0":
+            cat_id = str((norm.get("facts") or {}).get("crm_category_id") or cid)
+            # демо-категорії зі status=0 пропускаємо; робочий каталог — беремо
+            if status == "0" and cat_id in _DEMO_CATEGORY_IDS:
                 continue
             if norm["id"] in seen:
                 continue
             seen.add(norm["id"])
             products.append(norm)
-        await asyncio.sleep(0.35)
 
     if not products:
         return {"ok": False, "error": last_err or "CRM: порожній каталог", "products": []}
@@ -344,11 +423,7 @@ async def fetch_products() -> dict:
 
 
 async def fetch_product(product_id: int) -> dict:
-    res = await _post(
-        "getProduct.html",
-        {"product_id": int(product_id)},
-        key=_outgoing_key(),
-    )
+    res = await _post("getProduct.html", {"product_id": int(product_id)}, key=_outgoing_key())
     if not res.get("ok"):
         return res
     payload = res.get("payload") if isinstance(res.get("payload"), dict) else {}
@@ -381,13 +456,10 @@ async def check_stock(product_id: int, size: str | None = None, quantity: int = 
     if not product:
         return {"ok": False, "error": err or "Товар не знайдено", "product_id": product_id}
 
-    # якщо size_map вказує на інший product_id (окремі SKU на розмір)
     size_map = ((product.get("facts") or {}).get("size_map") or {})
-    if ns and size_map.get(ns) and int(size_map[ns]) != int(product_id):
-        # sub_map присутній → розміри всередині одного product_id, не рекурсимо
-        sub_map = ((product.get("facts") or {}).get("sub_map") or {})
-        if ns not in sub_map:
-            return await check_stock(int(size_map[ns]), ns, quantity)
+    sub_map = ((product.get("facts") or {}).get("sub_map") or {})
+    if ns and size_map.get(ns) and int(size_map[ns]) != int(product_id) and ns not in sub_map:
+        return await check_stock(int(size_map[ns]), ns, quantity)
 
     avail = 0
     if ns:
@@ -403,6 +475,7 @@ async def check_stock(product_id: int, size: str | None = None, quantity: int = 
         avail = int(product.get("stock") or 0)
 
     can = avail >= quantity
+    sizes_live = _sizes_in_stock(product)
     return {
         "ok": True,
         "stock": {
@@ -421,6 +494,8 @@ async def check_stock(product_id: int, size: str | None = None, quantity: int = 
             "can_order": can,
             "source": source,
             "verified": verified,
+            "sizes_in_stock": sizes_live,
+            "crm_sub_id": sub_map.get(ns) if ns else None,
             "say": (
                 "CRM підтвердила залишок." if verified and can
                 else "CRM: цього розміру немає в потрібній кількості." if verified
@@ -433,7 +508,7 @@ async def check_stock(product_id: int, size: str | None = None, quantity: int = 
 
 async def probe() -> dict:
     """Діагностика ключів/ендпоінтів (для адмінки / CLI)."""
-    out = {
+    out: dict[str, Any] = {
         "base": crm_base_url(),
         "incoming_key": bool(_incoming_key()),
         "outgoing_key": bool(_outgoing_key()),
@@ -445,15 +520,24 @@ async def probe() -> dict:
         ("getProduct.html", {"product_id": "14"}),
         ("getOrdersIdByStatus.html", {"status": "1"}),
     ]
-    for path, data in checks:
-        res = await _post(path, data, key=_outgoing_key())
-        out["endpoints"].append({
-            "path": path,
-            "ok": bool(res.get("ok")),
-            "status_code": res.get("status_code"),
-            "error": res.get("error"),
-            "sample": str(res.get("payload"))[:180],
-        })
+    async with httpx.AsyncClient(timeout=45.0, follow_redirects=True) as client:
+        for path, data in checks:
+            res = await _post(path, data, key=_outgoing_key(), client=client)
+            out["endpoints"].append({
+                "path": path,
+                "ok": bool(res.get("ok")),
+                "status_code": res.get("status_code"),
+                "error": res.get("error"),
+                "sample": str(res.get("payload"))[:180],
+            })
+            await asyncio.sleep(0.3)
+    fetched = await fetch_products()
+    out["catalog"] = {
+        "ok": fetched.get("ok"),
+        "count": len(fetched.get("products") or []),
+        "error": fetched.get("error"),
+        "endpoint": fetched.get("endpoint"),
+    }
     return out
 
 
@@ -483,7 +567,6 @@ async def add_order(draft: dict, *, order_id: str) -> dict:
         crm_id = it.get("crm_product_id")
         if not crm_id and local:
             crm_id = (local.get("facts") or {}).get("crm_product_id") or local.get("id")
-            # окремі SKU на розмір (без sub_map)
             size_map = (local.get("facts") or {}).get("size_map") or {}
             sub_map = (local.get("facts") or {}).get("sub_map") or {}
             if size and size_map.get(size) and size not in sub_map:

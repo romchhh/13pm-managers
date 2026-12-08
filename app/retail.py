@@ -27,7 +27,13 @@ _INTENTS = (
         r"допомо(жи|жіть).{0,24}розмір|сітк\w*\s+розмір",
         re.I,
     )),
-    ("stock_ask", re.compile(r"є\s+в\s+наявност|чи\s+є\s+(?:розмір|мій)|залишок|(?<!\w)наявн", re.I)),
+    ("stock_ask", re.compile(
+        r"є\s+в\s+наявност|чи\s+є\s+(?:розмір|мій)|залишок|(?<!\w)наявн|"
+        r"чи\s+є\s+(?:розмір\s+)?(?:XS|S|M|L|XL|XXL|2XL|3XL|4XL)\b|"
+        r"є\s+(?:розмір\s+)?(?:XS|S|M|L|XL|XXL|2XL|3XL|4XL)\b|"
+        r"розмір\s+(?:XS|S|M|L|XL|XXL|2XL|3XL|4XL)\b.{0,20}(?:є|маєте|наяв)",
+        re.I,
+    )),
     ("photo_ask", re.compile(r"\bфото\b|скинь\s+фото|покажи\s+(?:як|фото)|вигляд\w*\s+на\s+собі", re.I)),
     ("order_start", re.compile(
         r"хочу\s+замовити|оформити|беру|куплю|давайте\s+замов|оформлюй",
@@ -524,15 +530,19 @@ def post_shipment_reply(text: str, draft: dict | None) -> dict | None:
 
 
 def should_followup(draft: dict | None) -> bool:
-    """Follow-up лише коли вже був інтерес до замовлення, не на простому browse."""
+    """Follow-up лише коли вже майже оформлення — не спамити «актуально» на підборі."""
     d = draft or {}
-    # Розміру немає / поза рядом — не питати «чи актуально» знову
     if d.get("out_of_range_notified") or d.get("stock_ok") is False:
         return False
+    if d.get("meta_asked_size") and not d.get("fit_size") and not d.get("height_cm"):
+        return False  # чекаємо заміри — не пінгувати
+    if d.get("ttn") or d.get("shipment_by_manager"):
+        return False
     stage = order_stage(d)
-    return stage in (STAGE_CONTACTS, STAGE_CONFIRM, STAGE_PAY, STAGE_STOCK) or bool(
-        d.get("items") or d.get("interest_product_id")
-    )
+    # Лише коли вже є товар+розмір і чекаємо контакти/підтвердження/оплату
+    if stage in (STAGE_CONTACTS, STAGE_CONFIRM, STAGE_PAY):
+        return True
+    return bool(d.get("items") and d.get("fit_size") and not d.get("phone"))
 
 
 def enrich_system_retail_block(draft: dict | None) -> str:

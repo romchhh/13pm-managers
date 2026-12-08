@@ -243,7 +243,7 @@ def page_or_manager_replied_after_inbound(messages: list[dict], *, within_sec: i
     return False
 
 
-def recently_asked_measurements(messages: list[dict], *, limit: int = 8) -> bool:
+def recently_asked_measurements(messages: list[dict], *, limit: int = 16) -> bool:
     """Чи вже просили зріст/вагу (бот або авто-FAQ сторінки)."""
     for m in messages[-limit:]:
         if m.get("direction") != "out":
@@ -252,6 +252,28 @@ def recently_asked_measurements(messages: list[dict], *, limit: int = 8) -> bool
         if _ASKS_MEASURES.search(body) or ("зріст" in body.lower() and "ваг" in body.lower()):
             return True
     return False
+
+
+def draft_has_measures(draft: dict | None) -> bool:
+    d = draft or {}
+    if d.get("fit_size") or d.get("out_of_range_notified"):
+        return True
+    if d.get("height_cm") and d.get("weight_kg"):
+        return True
+    if d.get("ua_size") or d.get("waist_cm"):
+        return True
+    return False
+
+
+def should_ask_measurements(conv_id: int, draft: dict | None = None) -> bool:
+    """False = вже питали / уже є параметри — не спамити «зріст і вагу»."""
+    d = draft if draft is not None else db.get_draft(conv_id)
+    if draft_has_measures(d) or d.get("meta_asked_size"):
+        return False
+    history = db.list_messages(conv_id, limit=20)
+    if recently_asked_measurements(history):
+        return False
+    return True
 
 
 def recently_offered_pay(messages: list[dict], *, limit: int = 10) -> bool:
@@ -292,18 +314,22 @@ def should_skip_duplicate_cta(conv_id: int, text: str, *, within_sec: int = 240)
     """Не слати той самий CTA, якщо page/bot уже питали щойно."""
     kind = cta_kind(text)
     if not kind:
-        return False
-    history = db.list_messages(conv_id, limit=12)
+        # Той самий текст майже слово-в-слово за останні 30 хв
+        return recently_sent_similar(conv_id, text, within_sec=1800)
+    # Прохання замірів — не повторювати годинами (інакше Meta Ads + icebreaker = спам)
+    window = 24 * 3600 if kind == "size_ask" else within_sec
+    if kind == "followup":
+        window = 12 * 3600
+    history = db.list_messages(conv_id, limit=24)
     now_ts = time.time()
     for m in reversed(history):
         if m.get("direction") != "out":
             continue
         age = now_ts - int(m.get("created_at") or 0)
-        if age > within_sec:
+        if age > window:
             break
         if cta_kind(m.get("text") or "") == kind:
             return True
-        # кнопки PAY у вкладенні
         if kind == "pay_choice":
             for a in m.get("attachments") or []:
                 if not isinstance(a, dict):
@@ -311,6 +337,31 @@ def should_skip_duplicate_cta(conv_id: int, text: str, *, within_sec: int = 240)
                 for b in (a.get("buttons") or []):
                     if str(b.get("payload") or "") in ("PAY_FULL", "PAY_COD"):
                         return True
+    if recently_sent_similar(conv_id, text, within_sec=min(window, 3600)):
+        return True
+    return False
+
+
+def recently_sent_similar(conv_id: int, text: str, *, within_sec: int = 1800) -> bool:
+    """Не дублювати майже ідентичну репліку (спам icebreaker / шаблонів)."""
+    needle = re.sub(r"\s+", " ", (text or "").strip().lower())
+    if len(needle) < 12:
+        return False
+    # Порівнюємо ядро без емодзі
+    core = re.sub(r"[^\w\sа-яіїєґ]", "", needle, flags=re.I)[:120]
+    now_ts = time.time()
+    for m in reversed(db.list_messages(conv_id, limit=16)):
+        if m.get("direction") != "out":
+            continue
+        age = now_ts - int(m.get("created_at") or 0)
+        if age > within_sec:
+            break
+        prev = re.sub(r"\s+", " ", (m.get("text") or "").strip().lower())
+        prev_core = re.sub(r"[^\w\sа-яіїєґ]", "", prev, flags=re.I)[:120]
+        if not prev_core:
+            continue
+        if core == prev_core or core in prev_core or prev_core in core:
+            return True
     return False
 
 

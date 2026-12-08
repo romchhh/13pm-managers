@@ -28,7 +28,8 @@ _UA = {
 # UA-розмір лише з явним маркером, щоб «165/58» або «вага 65» не ставали розміром 58/65.
 _UA_SIZE = re.compile(
     r"(?:розмір|р\.?\s*р\.?|роз)\s*[:=]?\s*(4[4-9]|5[0-9]|6[0-6])"
-    r"|(?<!\d)(4[4-9]|5[0-9]|6[0-6])\s*(?:розмір|р\.?\s*р\.?|роз)\b",
+    r"|(?<!\d)(4[4-9]|5[0-9]|6[0-6])\s*(?:мій\s+)?(?:розмір|р\.?\s*р\.?|роз)\b"
+    r"|(?<!\d)(4[4-9]|5[0-9]|6[0-6])\s*р(?:оз)?\.?(?:\b|$)",
     re.I,
 )
 
@@ -128,6 +129,7 @@ def parse_measurements(*texts: str) -> dict[str, Any]:
         for pat in (
             rf"(?:зріст|р[іо]ст|розт|висота)\s*[:=]?\s*({_h})",
             r"(?<!\d)(1[5-9]\d|2[0-1]\d)\s*(?:зріст|р[іо]ст|розт|см)\b",
+            r"(?<!\d)(1[5-9]\d|2[0-1]\d)\s*р\.?(?:\s|$|,)",
         ):
             m = re.search(pat, folded, re.I)
             if m:
@@ -147,22 +149,23 @@ def parse_measurements(*texts: str) -> dict[str, Any]:
 
     m = _UA_SIZE.search(blob)
     if m:
-        raw = m.group(1) or m.group(2)
+        raw = next((g for g in m.groups() if g), None)
         try:
-            ua = int(raw)
+            ua = int(raw) if raw else None
         except (TypeError, ValueError):
             ua = None
 
     waist = None
     wm = re.search(
-        r"(?:пояс|талі[яю]|обхват\s+пояс\w*)\s*[:=]?\s*(\d{2,3})",
+        r"(?:пояс|талі[яю]|обхват\s+пояс\w*)\s*[:=]?\s*(\d{2,3})"
+        r"|(\d{2,3})\s*(?:см\s*)?(?:в\s+)?(?:пояс[іу]?|талі[ії])",
         folded,
         re.I,
     )
     if wm:
         try:
-            raw_w = int(wm.group(1))
-        except (TypeError, ValueError):
+            raw_w = int(next(g for g in wm.groups() if g))
+        except (TypeError, ValueError, StopIteration):
             raw_w = 0
         # Повний обхват. 4XL у сітці ~100–110 см; 120+ вже поза рядом.
         if 60 <= raw_w <= 220:

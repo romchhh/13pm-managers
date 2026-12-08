@@ -31,8 +31,9 @@ def normalize_size(size: str | None) -> str | None:
         s = s.replace(a, b)
     s = s.upper().replace(" ", "")
     mapping = {
-        "ХL": "XL", "ХХL": "XXL", "ХХХL": "3XL",
-        "XL": "XL", "XXL": "XXL", "2XL": "2XL", "3XL": "3XL", "4XL": "4XL",
+        "ХL": "XL", "ХХL": "2XL", "ХХХL": "3XL", "ХХХХL": "4XL",
+        "XL": "XL", "XXL": "2XL", "XXXL": "3XL", "XXXXL": "4XL",
+        "2XL": "2XL", "3XL": "3XL", "4XL": "4XL",
         "XS": "XS", "S": "S", "M": "M", "L": "L",
     }
     return mapping.get(s, s)
@@ -130,8 +131,21 @@ async def check_stock(product_id: int, size: str | None = None, quantity: int = 
             crm_stock = await crm.check_stock(int(product_id), ns, quantity)
             parsed = crm_stock.get("parsed") if isinstance(crm_stock, dict) else None
             if parsed and parsed.get("ok"):
-                parsed["sizes_in_stock"] = _sizes_in_stock(db.get_catalog_product(product_id) or {})
+                live_sizes = parsed.get("sizes_in_stock")
+                if not live_sizes:
+                    live_sizes = _sizes_in_stock(db.get_catalog_product(product_id) or {})
+                parsed["sizes_in_stock"] = live_sizes
                 return parsed
+            # товар реально відсутній у CRM — не маскуємо фейковим site ok
+            if isinstance(crm_stock, dict) and crm_stock.get("error") and "не знайдено" in str(crm_stock.get("error") or "").lower():
+                local = _local_size_stock(product_id, ns, quantity)
+                if local:
+                    local["sizes_in_stock"] = _sizes_in_stock(db.get_catalog_product(product_id) or {})
+                    local["api_error"] = crm_stock.get("error")
+                    local["verified"] = False
+                    local["say"] = "CRM не знайшла товар. Не гарантуй наявність."
+                    return local
+                return {"ok": False, "error": crm_stock.get("error"), "product_id": product_id}
         except Exception:
             import logging
             logging.getLogger("inventory").exception("crm check_stock")
