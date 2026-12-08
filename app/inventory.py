@@ -117,9 +117,25 @@ def _format_api_stock(product_id: int, size: str | None, quantity: int, payload:
 
 
 async def check_stock(product_id: int, size: str | None = None, quantity: int = 1) -> dict:
-    """Єдиний формат наявності: спочатку сайт, інакше синхронізований каталог."""
+    """Єдиний формат наявності: спочатку LP-CRM, далі сайт, далі кеш каталогу."""
+    from .config import cfg
+
     quantity = max(1, int(quantity or 1))
     ns = normalize_size(size) if size else None
+    source = (cfg.catalog_source or "crm").lower()
+
+    if source in ("crm", "lp_crm", "lp-crm", "auto"):
+        try:
+            from . import crm
+            crm_stock = await crm.check_stock(int(product_id), ns, quantity)
+            parsed = crm_stock.get("parsed") if isinstance(crm_stock, dict) else None
+            if parsed and parsed.get("ok"):
+                parsed["sizes_in_stock"] = _sizes_in_stock(db.get_catalog_product(product_id) or {})
+                return parsed
+        except Exception:
+            import logging
+            logging.getLogger("inventory").exception("crm check_stock")
+
     api = await shop.check_stock(product_id, ns, quantity)
     if api.get("ok"):
         parsed = _format_api_stock(product_id, ns, quantity, api.get("stock") or {})
@@ -135,8 +151,16 @@ async def check_stock(product_id: int, size: str | None = None, quantity: int = 
     if local:
         local["sizes_in_stock"] = _sizes_in_stock(db.get_catalog_product(product_id) or {})
         local["api_error"] = api.get("error")
-        local["verified"] = False
-        local["say"] = "Сайт не відповів, це лише кеш каталогу. Не гарантуй наявність — скажи, що залишок зараз не підтверджено."
+        # після CRM-sync кеш вважаємо перевіреним джерелом залишків
+        local["verified"] = bool((db.get_catalog_product(product_id) or {}).get("facts", {}).get("source") == "lp_crm")
+        if local["verified"]:
+            local["source"] = "lp_crm_cache"
+            local["say"] = (
+                "Каталог CRM: розмір є." if local.get("can_order")
+                else "Каталог CRM: цього розміру немає."
+            )
+        else:
+            local["say"] = "Сайт не відповів, це лише кеш каталогу. Не гарантуй наявність — скажи, що залишок зараз не підтверджено."
         return local
     return {"ok": False, "error": api.get("error") or "Товар не знайдено", "product_id": product_id}
 

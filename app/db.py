@@ -854,17 +854,19 @@ def set_catalog_sync(
     ok: bool = True,
     error: str | None = None,
     touch_time: bool = True,
+    source: str | None = None,
 ) -> None:
     status = catalog_sync_status()
     products_n = products if products is not None else int(status.get("products") or 0)
     chunks_n = chunks if chunks is not None else int(status.get("chunks") or 0)
     synced_at = now() if touch_time else int(status.get("synced_at") or 0)
+    src = (source or status.get("source") or "feed")[:40]
     with conn() as c:
         c.execute(
             "INSERT INTO catalog_sync(id, synced_at, products, chunks, ok, error, source) VALUES(1,?,?,?,?,?,?)"
             " ON CONFLICT(id) DO UPDATE SET synced_at=excluded.synced_at, products=excluded.products,"
             " chunks=excluded.chunks, ok=excluded.ok, error=excluded.error, source=excluded.source",
-            (synced_at, products_n, chunks_n, 1 if ok else 0, (error or "")[:500], "feed"),
+            (synced_at, products_n, chunks_n, 1 if ok else 0, (error or "")[:500], src),
         )
 
 
@@ -883,6 +885,7 @@ def catalog_sync_status() -> dict:
         "chunks": int(data.get("chunks") or 0),
         "ok": bool(data.get("ok")),
         "error": data.get("error") or None,
+        "source": data.get("source") or None,
         "age_hours": round(age, 2) if age is not None else None,
         "catalog_count": count,
     }

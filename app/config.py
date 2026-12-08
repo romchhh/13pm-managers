@@ -49,10 +49,12 @@ class Config:
     nova_cargo_type: str
     lp_crm_api_url: str
     lp_crm_api_key: str
+    lp_crm_outgoing_api_key: str
     lp_crm_country: str
     lp_crm_office: str
     lp_crm_default_product_id: str
     lp_crm_site_host: str
+    catalog_source: str
     catalog_sync_hours: int
 
     def validate(self) -> None:
@@ -106,10 +108,12 @@ def load() -> Config:
         nova_cargo_type=os.getenv("NOVA_POSHTA_CARGO_TYPE", "Parcel").strip() or "Parcel",
         lp_crm_api_url=os.getenv("LP_CRM_API_URL", "").strip(),
         lp_crm_api_key=os.getenv("LP_CRM_API_KEY", "").strip(),
+        lp_crm_outgoing_api_key=os.getenv("LP_CRM_OUTGOING_API_KEY", "").strip(),
         lp_crm_country=os.getenv("LP_CRM_COUNTRY", "UA").strip() or "UA",
         lp_crm_office=os.getenv("LP_CRM_OFFICE", "1").strip() or "1",
         lp_crm_default_product_id=os.getenv("LP_CRM_DEFAULT_PRODUCT_ID", "1").strip() or "1",
         lp_crm_site_host=os.getenv("LP_CRM_SITE_HOST", "13pm.com.ua").strip(),
+        catalog_source=(os.getenv("CATALOG_SOURCE", "crm") or "crm").strip().lower(),
         catalog_sync_hours=max(1, min(168, int(os.getenv("CATALOG_SYNC_HOURS", "4") or "4"))),
     )
 

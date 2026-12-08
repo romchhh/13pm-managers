@@ -1027,9 +1027,16 @@ async def catalog_status(_: None = Depends(require_auth)):
 
 @app.post("/api/catalog/sync")
 async def catalog_sync_now(_: None = Depends(require_auth)):
-    """Примусово оновити каталог і базу знань з фіда / сайту."""
+    """Примусово оновити каталог і базу знань з LP-CRM / сайту."""
     result = await catalog.sync_catalog()
     return {"result": result, "status": db.catalog_sync_status()}
+
+
+@app.post("/api/crm/probe")
+async def crm_probe(_: None = Depends(require_auth)):
+    """Перевірка ключів і ендпоінтів LP-CRM (каталог/залишки)."""
+    from app import crm
+    return await crm.probe()
 
 
 async def _public_webhook_url(request: Request | None = None) -> str | None:

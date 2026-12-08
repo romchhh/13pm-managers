@@ -193,17 +193,50 @@ def _cosine(a: list[float], b: list[float]) -> float:
 
 
 async def sync_catalog() -> dict:
-    """Підтягує фід, контакти і сторінки політики. Безпечно викликати у фоні."""
-    try:
-        feed = await shop.fetch_catalog_feed()
-    except Exception as e:
-        log.exception("catalog feed")
-        db.set_catalog_sync(ok=False, error=str(e))
-        return {"ok": False, "error": str(e)}
-    products = _products_from_feed(feed)
+    """Підтягує каталог з LP-CRM (або фід сайту) + сторінки політики."""
+    products: list[dict] = []
+    source = (cfg.catalog_source or "crm").lower()
+    used_source = None
+    crm_error = None
+    if source in ("crm", "lp_crm", "lp-crm", "auto"):
+        try:
+            from . import crm
+            crm_res = await crm.fetch_products()
+            if crm_res.get("ok") and crm_res.get("products"):
+                products = crm_res["products"]
+                used_source = "lp_crm"
+                log.info(
+                    "catalog sync from LP-CRM: %s products via %s",
+                    len(products), crm_res.get("endpoint"),
+                )
+            else:
+                crm_error = crm_res.get("error") or "CRM порожня"
+                log.warning("LP-CRM catalog: %s", crm_error)
+        except Exception as e:
+            crm_error = str(e)
+            log.exception("LP-CRM catalog")
+    if not products and source in ("site", "feed", "auto", "crm", "lp_crm", "lp-crm"):
+        # fallback на сайт, якщо CRM недоступна (або джерело = site)
+        if source == "site" or source == "feed" or crm_error:
+            try:
+                feed = await shop.fetch_catalog_feed()
+                products = _products_from_feed(feed)
+                if products:
+                    used_source = "site"
+                    log.info("catalog sync from site feed: %s products", len(products))
+            except Exception as e:
+                log.exception("catalog feed")
+                if not products:
+                    db.set_catalog_sync(
+                        ok=False,
+                        error=str(e) if not crm_error else f"CRM: {crm_error}; site: {e}",
+                        source="site",
+                    )
+                    return {"ok": False, "error": str(e)}
     if not products:
-        db.set_catalog_sync(products=0, chunks=0, ok=False, error="Порожній фід")
-        return {"ok": False, "error": "Порожній фід", "products": 0}
+        err = crm_error or "Порожній каталог"
+        db.set_catalog_sync(products=0, chunks=0, ok=False, error=err, source=used_source or source)
+        return {"ok": False, "error": err, "products": 0}
     db.replace_catalog(products)
     product_chunks = []
     for p in products:
@@ -265,15 +298,22 @@ async def sync_catalog() -> dict:
     ]
     await _store_chunks("knowledge", kb_chunks)
     chunk_total = len(product_chunks) + len(info_chunks) + len(kb_chunks)
-    db.set_catalog_sync(products=len(products), chunks=chunk_total, ok=True, error=None)
+    db.set_catalog_sync(
+        products=len(products),
+        chunks=chunk_total,
+        ok=True,
+        error=None,
+        source=used_source or source,
+    )
     log.info(
-        "Каталог: %s товарів, %s product chunks, %s site chunks, knowledge %s",
-        len(products), len(product_chunks), len(info_chunks), kb.get("updated"),
+        "Каталог: %s товарів (%s), %s product chunks, %s site chunks, knowledge %s",
+        len(products), used_source or source, len(product_chunks), len(info_chunks), kb.get("updated"),
     )
     return {
         "ok": True,
         "products": len(products),
         "chunks": chunk_total,
+        "source": used_source or source,
         "knowledge": kb,
         "synced_at": db.catalog_sync_status().get("synced_at"),
     }
