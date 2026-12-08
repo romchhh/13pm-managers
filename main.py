@@ -566,8 +566,8 @@ async def handle_echo(ev: dict) -> None:
     if msg:
         atts = ev.get("attachments") or []
         from app import debounce, draft_ops
-        # ТТН / «замовлення прийняли» / вибачення за бота — human, бот не продає далі
-        if automation.is_shipment_message(text, atts) or draft_ops.is_manager_order_lock(text):
+        # ТТН — human + прапорці відправки. «Вибачте, це бот» — лише human, без блоку продажів.
+        if automation.is_shipment_message(text, atts):
             assist.cancel_timer(conv["id"])
             debounce.cancel(conv["id"])
             db.set_mode(conv["id"], "human")
@@ -576,7 +576,13 @@ async def handle_echo(ev: dict) -> None:
                 automation.mark_shipment_handled(conv["id"], text=text)
             except Exception:
                 log.exception("mark shipment")
-            log.info("Echo менеджер/ТТН/lock → mode=human conv=%s", conv["id"])
+            log.info("Echo ТТН/відправка → mode=human conv=%s", conv["id"])
+        elif draft_ops.is_manager_order_lock(text):
+            assist.cancel_timer(conv["id"])
+            debounce.cancel(conv["id"])
+            db.set_mode(conv["id"], "human")
+            db.clear_needs_human(conv["id"])
+            log.info("Echo менеджер lock → mode=human conv=%s (без shipment flags)", conv["id"])
         # Авто-привітання / FAQ / commerce з реклами — лишаємо бота і запамʼятовуємо контекст.
         elif automation.is_automated_page_echo(text):
             if (db.get_conversation(conv["id"]) or {}).get("mode") != "bot":

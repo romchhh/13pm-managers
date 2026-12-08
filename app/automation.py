@@ -61,28 +61,36 @@ def is_size_icebreaker(text: str) -> bool:
     return bool(_ICEBREAKER_SIZE.search((text or "").strip()))
 
 
-# ТТН / картка НП / «дякуємо за замовлення» від менеджера — не FAQ Meta
+# Реальна відправка: ТТН / трекінг НП (без мʼяких «дякуємо» — вони блокували нові продажі)
 _SHIPMENT = re.compile(
     r"відправлення\s*:\s*\d{8,}|"
-    r"novaposhta\.ua/tracking|novaposhta\.ua|"
-    r"номер\s+накладн|накладної|"
+    r"novaposhta\.ua/tracking|"
+    r"номер\s+накладн|"
     r"(?<!\w)ттн(?!\w)|"
     r"\b20\d{12}\b|"
-    r"сума\s+післяплат|"
     r"плановий\s+час\s+доставк|"
-    r"відстежити\s+посилк|"
-    r"вартість\s+доставки\s*:"
-    r"|дякуємо\s+за\s+ваше\s+замовлення|"
-    r"вже\s+готуємо\s+до\s+відправк|"
-    r"прийде\s+номер\s+накладн",
+    r"відстежити\s+посилк",
     re.I,
 )
+_TTN_NUM = re.compile(r"\b(20\d{12})\b")
+
+
+def extract_ttn(text: str = "", attachments: list | None = None) -> str | None:
+    blob = text or ""
+    for a in attachments or []:
+        if isinstance(a, dict):
+            blob += " " + " ".join(
+                str(a.get(k) or "")
+                for k in ("url", "title", "name", "payload", "subtitle")
+            )
+    hit = _TTN_NUM.search(blob)
+    return hit.group(1) if hit else None
 
 
 def is_shipment_message(text: str, attachments: list | None = None) -> bool:
     """Менеджер / НП: ТТН, трекінг, картка відправки."""
     blob = (text or "").strip()
-    if _SHIPMENT.search(blob):
+    if _SHIPMENT.search(blob) or extract_ttn(blob, attachments):
         return True
     for a in attachments or []:
         if not isinstance(a, dict):
@@ -91,9 +99,8 @@ def is_shipment_message(text: str, attachments: list | None = None) -> bool:
             str(a.get(k) or "")
             for k in ("url", "title", "name", "payload", "subtitle")
         )
-        if _SHIPMENT.search(bits):
+        if _SHIPMENT.search(bits) or _TTN_NUM.search(bits):
             return True
-        # інтерактив з кнопкою «Відстежити»
         if a.get("type") == "interactive":
             for b in (a.get("buttons") or []):
                 title = str((b or {}).get("title") or "")
@@ -104,49 +111,79 @@ def is_shipment_message(text: str, attachments: list | None = None) -> bool:
 
 
 def mark_shipment_handled(conv_id: int, *, text: str = "", ttn: str | None = None) -> dict:
-    """Чернетка: замовлення вже відправлено менеджером — бот мовчить."""
+    """Чернетка: реальна відправка/ТТН — бот лише по статусу, без нового продажу."""
     draft = db.get_draft(conv_id)
-    draft["ttn_notified"] = True
-    draft["shipment_by_manager"] = True
-    draft["order_thanks_sent"] = True
-    found = (ttn or "").strip()
-    if not found:
-        hit = re.search(r"\b(20\d{12})\b", text or "")
-        if hit:
-            found = hit.group(1)
+    found = (ttn or "").strip() or extract_ttn(text or "")
     if not found:
         for msg in reversed(db.list_messages(conv_id, limit=8)):
             if msg.get("direction") != "out":
                 continue
-            hit = re.search(r"\b(20\d{12})\b", msg.get("text") or "")
-            if hit:
-                found = hit.group(1)
+            found = extract_ttn(msg.get("text") or "", msg.get("attachments") or [])
+            if found:
                 break
+    # Без ТТН не ставимо «відправлено» — інакше «вибачте, це бот» глушив діалог
+    if not found and not is_shipment_message(text or ""):
+        return draft
+    draft["ttn_notified"] = True
+    draft["shipment_by_manager"] = True
+    draft["order_thanks_sent"] = True
     if found:
         draft["ttn"] = found[:32]
     return db.save_draft(conv_id, draft)
 
 
 def recent_shipment_outbound(messages: list[dict], *, limit: int = 12) -> bool:
+    """Лише реальний ТТН/трекінг у недавніх out — не шаблон «дякуємо за замовлення»."""
     for m in reversed(messages[-limit:]):
         if m.get("direction") != "out":
             continue
         sender = m.get("sender") or ""
         if sender not in ("page", "operator", "bot"):
             continue
-        if is_shipment_message(m.get("text") or "", m.get("attachments") or []):
+        text = m.get("text") or ""
+        atts = m.get("attachments") or []
+        if extract_ttn(text, atts):
+            return True
+        if is_shipment_message(text, atts) and sender in ("page", "operator"):
             return True
     return False
 
 
 def order_fulfilled(draft: dict | None) -> bool:
+    """Замовлення закрите лише якщо є ТТН або явна відправка менеджера з прапорцем+ТТН."""
     d = draft or {}
-    return bool(
-        d.get("ttn_notified")
-        or d.get("shipment_by_manager")
-        or d.get("ttn")
-        or (d.get("order_thanks_sent") and d.get("payment_notified"))
-    )
+    if d.get("ttn"):
+        return True
+    if d.get("ttn_notified") and d.get("shipment_by_manager"):
+        return True
+    if d.get("order_thanks_sent") and d.get("payment_notified") and d.get("ttn_notified"):
+        return True
+    return False
+
+
+def clear_shipment_lock(conv_id: int) -> dict:
+    """Новий інтерес / продаж — зняти блокування «вже відправлено»."""
+    draft = db.get_draft(conv_id)
+    for key in (
+        "ttn_notified",
+        "shipment_by_manager",
+        "order_thanks_sent",
+        "ttn",
+        "out_of_range_notified",
+    ):
+        draft.pop(key, None)
+    return db.save_draft(conv_id, draft)
+
+
+def sale_in_progress(history: list[dict] | None = None, draft: dict | None = None) -> bool:
+    """У чаті ще підбір/розмір — не відповідати шаблоном «вже відправлено»."""
+    d = draft or {}
+    if d.get("interest_product_id") or d.get("items") or d.get("fit_size"):
+        if not d.get("ttn"):
+            return True
+    if recently_asked_measurements(history or [], limit=6):
+        return True
+    return False
 
 
 def is_automated_page_echo(text: str) -> bool:

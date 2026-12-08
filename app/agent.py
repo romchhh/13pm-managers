@@ -1810,36 +1810,57 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
     from . import assist, automation, humanize, retail
 
     draft_early = db.get_draft(conv["id"])
-    post_ship = automation.order_fulfilled(draft_early) or automation.recent_shipment_outbound(history)
-    # Після ТТН — відповідаємо по контексту (статус/FAQ/нове замовлення), без пушу каталогу
+    # Підбір розміру / новий товар — не глушити шаблоном «вже відправлено»
+    if automation.sale_in_progress(history, draft_early) and not draft_early.get("ttn"):
+        if draft_early.get("ttn_notified") or draft_early.get("shipment_by_manager"):
+            automation.clear_shipment_lock(conv["id"])
+            draft_early = db.get_draft(conv["id"])
+    post_ship = (
+        automation.order_fulfilled(draft_early) or automation.recent_shipment_outbound(history)
+    ) and not automation.sale_in_progress(history, draft_early)
+    # Після реального ТТН — статус/FAQ/нове замовлення, без пушу каталогу
     if post_ship:
         reason = handoff.detect(text)
         if reason:
             await _escalate(conv, reason)
             return {"handled": True}
-        shipped = retail.post_shipment_reply(text, draft_early)
-        if shipped and shipped.get("send"):
+        # Новий інтерес («давайте з липучками») — зняти блок і продовжити продаж
+        if retail.is_new_order_intent(text or "") or _PRODUCT_MENTION.search(text or ""):
+            automation.clear_shipment_lock(conv["id"])
+            draft_early = db.get_draft(conv["id"])
+        else:
+            shipped = retail.post_shipment_reply(text, draft_early)
+            if shipped and shipped.get("send"):
+                await _send_customer_message(
+                    conv,
+                    shipped["send"],
+                    buttons=shipped.get("buttons"),
+                    quick_replies=shipped.get("quick_replies"),
+                )
+                if shipped.get("allow_sales"):
+                    automation.clear_shipment_lock(conv["id"])
+                    d = db.get_draft(conv["id"])
+                    d.pop("fit_size", None)
+                    d.pop("items", None)
+                    db.save_draft(conv["id"], d)
+                return {"handled": True}
             await _send_customer_message(
                 conv,
-                shipped["send"],
-                buttons=shipped.get("buttons"),
-                quick_replies=shipped.get("quick_replies"),
+                "Ваше замовлення вже в роботі / відправлене 📦 "
+                "Можу підказати по ТТН, доставці чи допомогти з новим замовленням — напишіть, що потрібно.",
             )
-            # Нове замовлення після ТТН — скидаємо блок продажів у draft
-            if shipped.get("allow_sales"):
-                d = db.get_draft(conv["id"])
-                d.pop("shipment_by_manager", None)
-                d.pop("ttn_notified", None)
-                d.pop("order_thanks_sent", None)
-                d.pop("fit_size", None)  # не тягнути старий розмір у новий продаж
-                d.pop("items", None)
-                db.save_draft(conv["id"], d)
             return {"handled": True}
-        # Неясне після відправки — коротко, без товарів
+
+    # «Не потрібно / знаю розмір» після прохання зросту-ваги — просимо літеру, не «відправлено»
+    if retail.is_size_skip(text) and (
+        automation.recently_asked_measurements(history)
+        or draft_early.get("meta_asked_size")
+        or _bot_asked_measurements(history)
+    ):
         await _send_customer_message(
             conv,
-            "Ваше замовлення вже в роботі / відправлене 📦 "
-            "Можу підказати по ТТН, доставці чи допомогти з новим замовленням — напишіть, що потрібно.",
+            style.PHRASES.get("size_letter_ask")
+            or "Добре 👌 Напишіть ваш розмір літерою (S, M, L, XL, 2XL, 3XL або 4XL) — перевірю наявність.",
         )
         return {"handled": True}
 

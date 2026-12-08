@@ -436,9 +436,29 @@ _TRACKING_ASK = re.compile(
 )
 _NEW_ORDER_AFTER = re.compile(
     r"ще\s+(одн|раз|хочу)|інш(у|ий|е)\s+(модель|куртк|штан|худі)|"
-    r"хочу\s+замовити\s+ще|новий\s+заказ|ще\s+замов",
+    r"хочу\s+замовити\s+ще|новий\s+заказ|ще\s+замов|"
+    r"давайте\s+з|беру\s+|липуч|велкро|velcro|з\s+липуч",
     re.I,
 )
+_SIZE_SKIP = re.compile(
+    r"не\s+потрібн|не\s+треба|не\s+надо|"
+    r"знаю\s+розмір|впевнен\w*\s+у\s+розмір|певн\w*\s+у\s+розмір|"
+    r"в\s+певн\w*\s+у\s+розмір|свій\s+розмір\s+знаю|"
+    r"розмір\s+[smlx\d]|беру\s+[smlx]",
+    re.I,
+)
+
+
+def is_size_skip(text: str) -> bool:
+    """Клієнт відмовляється від підбору за зростом/вагою — знає розмір."""
+    t = (text or "").strip()
+    if not t or len(t) > 160:
+        return False
+    return bool(_SIZE_SKIP.search(t))
+
+
+def is_new_order_intent(text: str) -> bool:
+    return bool(_NEW_ORDER_AFTER.search(text or ""))
 
 
 def post_shipment_intent(text: str) -> str:

@@ -89,7 +89,7 @@ def order_in_progress(draft: dict | None) -> bool:
 
 
 def is_manager_order_lock(text: str) -> bool:
-    """Менеджер вручну підтвердив/закрив замовлення в Meta."""
+    """Менеджер вручну в Meta: вибачення за бота / підтвердження (без ТТН)."""
     t = (text or "").strip().lower()
     if not t:
         return False
@@ -98,8 +98,8 @@ def is_manager_order_lock(text: str) -> bool:
         r"замовлення\s+оформлен|"
         r"завтра\s+відправим|"
         r"відправимо\s+вам\s*ттн|"
-        r"вибачте[,\s]+то\s+бот|"
-        r"це\s+бот\s+автоматич|"
+        r"вибачте[,\s].{0,40}бот|"
+        r"це\s+бот|"
         r"не\s+звертайте\s+уваг|"
         r"менеджер\s+підтверд",
         t,
