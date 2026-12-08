@@ -243,6 +243,23 @@ def is_automated_page_echo(text: str) -> bool:
     return False
 
 
+def manager_has_last_word(messages: list[dict]) -> bool:
+    """Останнє вихідне — жива людина в Inbox, не картка товару і не авто-FAQ."""
+    for m in reversed(messages or []):
+        if m.get("direction") != "out":
+            continue
+        sender = m.get("sender") or ""
+        if sender == "bot":
+            return False
+        if sender in ("page", "operator"):
+            body = m.get("text") or ""
+            if is_automated_page_echo(body):
+                return False
+            return is_live_manager_echo(body)
+        return False
+    return False
+
+
 def page_or_manager_replied_after_inbound(messages: list[dict], *, within_sec: int = 600) -> bool:
     """Менеджер/сторінка вже відповіли після останнього inbound — бот мовчить."""
     last_in_ts = 0

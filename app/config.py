@@ -95,7 +95,7 @@ def load() -> Config:
         site_url=os.getenv("SITE_URL", os.getenv("PUBLIC_URL", "https://13pm.com.ua")).rstrip("/"),
         site_agent_api_key=os.getenv("SITE_AGENT_API_KEY", "").strip(),
         openai_api_key=os.getenv("OPENAI_API_KEY", "").strip(),
-        openai_model=os.getenv("OPENAI_MODEL", "gpt-4.1-mini").strip() or "gpt-4.1-mini",
+        openai_model=os.getenv("OPENAI_MODEL", "gpt-5.1").strip() or "gpt-5.1",
         openai_embed_model=os.getenv("OPENAI_EMBED_MODEL", "text-embedding-3-small").strip() or "text-embedding-3-small",
         mono_token=os.getenv("MONO_TOKEN", os.getenv("NEXT_PUBLIC_MONO_TOKEN", "")).strip(),
         nova_api_key=os.getenv("NOVA_POSHTA_API_KEY", "").strip(),

@@ -60,7 +60,7 @@ async def _vision_product_text(image_url: str) -> str:
 
         client = AsyncOpenAI(api_key=cfg.openai_api_key)
         resp = await client.chat.completions.create(
-            model=cfg.openai_model or "gpt-4.1",
+            model="gpt-4.1",
             temperature=0,
             max_tokens=120,
             messages=[

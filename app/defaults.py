@@ -5,8 +5,8 @@ DEFAULT_SETTINGS = {
     "ai_manager_enabled": True,
     "agent": {
         "name": "Максим",
-        "model": "",
-        "temperature": 0.3,
+        "model": "gpt-5.1",
+        "temperature": 0.4,
         "top_p": 0.9,
         "max_tokens": 360,
         "presence_penalty": 0.1,

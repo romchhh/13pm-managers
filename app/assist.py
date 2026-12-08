@@ -330,11 +330,12 @@ def should_assist_now(conv: dict, text: str, history: list[dict] | None = None) 
     if shipment_owned_by_manager(conv["id"], history):
         return False
 
-    # Менеджер / продажі щойно писали після inbound — не перехоплювати
-    if automation.page_or_manager_replied_after_inbound(history):
-        last_op = _last_operator_out(history)
-        if last_op and automation.is_live_manager_echo(last_op.get("text") or ""):
-            return False
+    # Менеджер уже в треді — «+», вибачення і відмова від ціни не перехоплюємо
+    from . import humanize
+    if automation.manager_has_last_word(history) and humanize.inbound_situation(text) in (
+        "soft_ack", "parcel_hold", "price_decline", "later",
+    ):
+        return False
 
     # База: дані замовлення / заміри — завжди можна відповісти (і вночі теж)
     if text and looks_like_order_details(text, history):
@@ -502,7 +503,9 @@ def needs_client_followup(conv: dict, history: list[dict] | None = None) -> bool
         return False
     out_text = (last_out.get("text") or "").strip()
     low = out_text.lower()
-    if "дякуємо за ваше замовлення" in low or "накладної" in low:
+    if "дякуємо за ваше замовлення" in low or "накладної" in low or "без проблем" in low:
+        return False
+    if "якщо щось знадобиться" in low:
         return False
     if draft.get("order_thanks_sent") and not draft.get("payment_url"):
         return False

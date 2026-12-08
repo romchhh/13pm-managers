@@ -540,6 +540,21 @@ def post_shipment_reply(text: str, draft: dict | None) -> dict | None:
             "kind": kind,
         }
     if kind == "new_order":
+        named = None
+        low = (text or "").lower()
+        if re.search(r"курт", low):
+            named = "куртку"
+        elif re.search(r"штан", low):
+            named = "штани"
+        elif re.search(r"худі|кофт", low):
+            named = "худі"
+        if named:
+            size = (d.get("fit_size") or "").strip()
+            if size:
+                body = f"Звісно 👌 Дивимось {named}, розмір {size} уже є. Яку модель — напишіть назву."
+            else:
+                body = f"Звісно 👌 Дивимось {named}. Напишіть зріст і вагу — підберу розмір."
+            return {"send": body, "kind": kind, "allow_sales": True}
         return {
             "send": style.PHRASES.get("shipped_new_order")
             or "Звісно 👌 Що підібрати далі — штани, куртку чи худі?",
@@ -561,7 +576,7 @@ def should_followup(draft: dict | None) -> bool:
         return False
     if d.get("meta_asked_size") and not d.get("fit_size") and not d.get("height_cm"):
         return False  # чекаємо заміри — не пінгувати
-    if d.get("ttn") or d.get("shipment_by_manager"):
+    if d.get("ttn") or d.get("shipment_by_manager") or d.get("pause_sales"):
         return False
     stage = order_stage(d)
     # Лише коли вже є товар+розмір і чекаємо контакти/підтвердження/оплату

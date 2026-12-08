@@ -187,7 +187,7 @@ def agent_params() -> dict:
     return {
         "name": name,
         "model": model[:80],
-        "temperature": num("temperature", 0.35, 0, 1.3),
+        "temperature": num("temperature", 0.2, 0, 1.3),
         "top_p": num("top_p", 0.9, 0.1, 1),
         "max_tokens": integ("max_tokens", 380, 80, 900),
         "presence_penalty": num("presence_penalty", 0.1, -2, 2),
@@ -198,6 +198,21 @@ def agent_params() -> dict:
         "input_guardrails": bool(raw.get("input_guardrails", True)),
         "stage_tool_filter": bool(raw.get("stage_tool_filter", True)),
     }
+
+
+def _completion_kwargs(model: str, *, max_tokens: int, temperature: float | None = None, top_p: float | None = None) -> dict:
+    """gpt-5/6 не приймають temperature. Для директа — без довгого reasoning."""
+    name = (model or "").lower()
+    reasoning = name.startswith(("gpt-5", "gpt-6", "o1", "o3", "o4"))
+    if reasoning:
+        effort = "none" if name.startswith("gpt-5") else "low"
+        return {"max_completion_tokens": max_tokens, "reasoning_effort": effort}
+    kw: dict = {"max_tokens": max_tokens}
+    if temperature is not None:
+        kw["temperature"] = temperature
+    if top_p is not None:
+        kw["top_p"] = top_p
+    return kw
 
 
 def system_prompt(params: dict) -> str:
@@ -229,8 +244,7 @@ async def _refresh_memory(client, params: dict, conv_id: int, history: list[dict
             try:
                 resp = await client.chat.completions.create(
                     model=params["model"],
-                    temperature=0,
-                    max_tokens=120,
+                    **_completion_kwargs(params["model"], max_tokens=160, temperature=0),
                     messages=[
                         {
                             "role": "system",
@@ -1242,7 +1256,7 @@ async def _scrub(client, text: str, allowed_prices: set[int], allowed_pct: set[s
         try:
             resp = await client.chat.completions.create(
                 model=model,
-                temperature=0,
+                **_completion_kwargs(model, max_tokens=220, temperature=0),
                 messages=[
                     {
                         "role": "system",
@@ -1279,9 +1293,10 @@ async def _scrub(client, text: str, allowed_prices: set[int], allowed_pct: set[s
 
 
 async def _escalate(conv: dict, reason: str, customer_msg: str | None = None) -> dict:
-    """Ставить чат у чергу менеджера і пише клієнту одне повідомлення."""
-    db.mark_needs_human(conv["id"], reason)
+    """Пише клієнту, потім ставить чат у чергу. Інакше mode=human глушить саме це повідомлення."""
     body = (customer_msg or "").strip() or handoff.customer_text()
+    sent = await _send_customer_message(conv, body)
+    db.mark_needs_human(conv["id"], reason)
     if _notify:
         _notify(
             conv["id"],
@@ -1292,7 +1307,7 @@ async def _escalate(conv: dict, reason: str, customer_msg: str | None = None) ->
             preview=f"Потрібен менеджер: {reason}",
             channel=conv.get("channel"),
         )
-    return await _send_customer_message(conv, body)
+    return sent
 
 
 def _remember_fit(
@@ -1590,7 +1605,7 @@ async def _reply_size_availability(
     size: str,
     draft: dict,
     *,
-    allow_cross_sell: bool = True,
+    allow_cross_sell: bool = False,
 ) -> None:
     """Не обіцяємо наявність без check_stock, якщо товар уже в чернетці."""
     from . import retail
@@ -1649,9 +1664,11 @@ async def _reply_size_availability(
                     )
             except Exception:
                 log.exception("size missing alts")
+        named = (first.get("name") or "цій моделі").strip()
+        missing = f"Розмір {size} на {named} зараз немає. Можу підказати схожу модель або передати менеджеру, коли зʼявиться."
         await _send_customer_message(
             conv,
-            (style.PHRASES["size_missing"] + alt_lines).strip(),
+            (missing + alt_lines).strip(),
             quick_replies=style.PRODUCT_QUICK if not alt_lines else None,
         )
     else:
@@ -1926,8 +1943,11 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
             return {"handled": True}
         # Новий інтерес («давайте з липучками») — зняти блок і продовжити продаж
         if retail.is_new_order_intent(text or "") or _PRODUCT_MENTION.search(text or ""):
+            shipped = retail.post_shipment_reply(text, draft_early)
+            if shipped and shipped.get("send"):
+                await _send_customer_message(conv, shipped["send"], quick_replies=shipped.get("quick_replies"))
             automation.clear_shipment_lock(conv["id"])
-            draft_early = db.get_draft(conv["id"])
+            return {"handled": True}
         else:
             shipped = retail.post_shipment_reply(text, draft_early)
             if shipped and shipped.get("send"):
@@ -1964,6 +1984,66 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
         )
         return {"handled": True}
 
+    # Вибачення за посилку / «без знижки» / «+» — не продаємо розмір зі старої чернетки
+    situation = humanize.inbound_situation(text)
+    manager_last = automation.manager_has_last_word(history)
+    if situation == "parcel_hold":
+        draft_early["pause_sales"] = True
+        db.save_draft(conv["id"], draft_early)
+        if manager_last:
+            return {"handled": True}
+        await _send_customer_message(conv, humanize.parcel_hold_reply())
+        return {"handled": True}
+    if situation in ("price_decline", "later"):
+        if situation == "price_decline" and not (
+            draft_early.get("items") or draft_early.get("interest_product_id")
+        ):
+            from . import draft_ops
+            for m in reversed(history or []):
+                if m.get("direction") != "out":
+                    continue
+                found = inventory.resolve_products(m.get("text") or "", limit=3)
+                rows = found.get("products") or []
+                if rows:
+                    draft_early = draft_ops.apply_product_pick(draft_early, rows[0])
+                    break
+        draft_early["pause_sales"] = True
+        db.save_draft(conv["id"], draft_early)
+        if manager_last:
+            return {"handled": True}
+        body = (
+            humanize.later_reply()
+            if situation == "later"
+            else humanize.price_decline_reply(draft_early)
+        )
+        await _send_customer_message(conv, body)
+        return {"handled": True}
+    if situation == "soft_ack" and manager_last:
+        return {"handled": True}
+    if situation == "soft_ack" and not manager_last:
+        if re.search(r"дякую|спасибі|спасибо", text or "", re.I):
+            draft_early["pause_sales"] = True
+            db.save_draft(conv["id"], draft_early)
+            await _send_customer_message(
+                conv,
+                style.PHRASES.get("polite_close")
+                or "Дякую вам! Якщо щось знадобиться — пишіть.",
+            )
+            return {"handled": True}
+        last_out = ""
+        for m in reversed(history or []):
+            if m.get("direction") == "out" and (m.get("text") or "").strip():
+                last_out = m.get("text") or ""
+                break
+        if re.search(r"бажаєте замовити|оформити замовлення|оформити відправк", last_out, re.I):
+            items = draft_early.get("items") or []
+            product = (items[0] or {}).get("name") if items and isinstance(items[0], dict) else None
+            await _send_customer_message(
+                conv,
+                style.order_ready(product=product, size=draft_early.get("fit_size")),
+            )
+            return {"handled": True}
+
     redirect = humanize.off_topic_redirect(text, history, draft_early)
     if redirect:
         await _send_customer_message(conv, redirect, quick_replies=style.PRODUCT_QUICK)
@@ -1978,6 +2058,51 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
     draft_early = draft_ops.reconcile_and_save(
         conv["id"], draft_early, history, inbound_text=text
     )
+
+    # «Яка ціна» — цифра з картки, без повторного «напишіть зріст», якщо розмір уже є
+    if re.search(r"(?:яка|яку|скільки).{0,16}(?:цін|кошту)|вартіст", text or "", re.I):
+        item = (draft_early.get("items") or [{}])[0] if draft_early.get("items") else {}
+        if not isinstance(item, dict):
+            item = {}
+        name = item.get("name") or draft_early.get("interest_product_name")
+        price = item.get("price")
+        if not price and draft_early.get("interest_product_id"):
+            prod = db.get_catalog_product(int(draft_early["interest_product_id"])) or {}
+            name = name or prod.get("name")
+            price = prod.get("price")
+        if name and price:
+            fit = draft_early.get("fit_size")
+            tail = f" За параметрами розмір {fit}." if fit else ""
+            if not fit and automation.should_ask_measurements(conv["id"], draft_early):
+                tail = " Напишіть зріст і вагу — підберу розмір."
+            await _send_customer_message(conv, f"{name} зараз {price} грн.{tail}")
+            return {"handled": True}
+
+    if retail.classify_intent(text) == "photo_ask":
+        pid = draft_early.get("interest_product_id")
+        item0 = (draft_early.get("items") or [{}])[0] if draft_early.get("items") else {}
+        if isinstance(item0, dict) and item0.get("product_id"):
+            pid = item0.get("product_id")
+        product = db.get_catalog_product(int(pid)) if pid else None
+        urls = (await _product_image_urls(product))[:2] if product else []
+        label = (product or {}).get("name") or draft_early.get("interest_product_name") or ""
+        price = (product or {}).get("price")
+        if urls and product:
+            caption = f"{label} — {int(price)} грн" if price else label
+            await _send_customer_message(conv, caption or "Ось фото моделі 👌")
+            for url in urls:
+                try:
+                    await _send_photo(conv, url, label or "Фото")
+                except Exception:
+                    log.exception("photo ask send")
+            return {"handled": True}
+        if label:
+            await _send_customer_message(
+                conv,
+                f"По {label} окремого фото в каталозі зараз немає. "
+                "На картці товару є вигляд. Напишіть, з шевроном чи без — підкажу різницю.",
+            )
+            return {"handled": True}
 
     # Дані для відправки (ПІБ/телефон/місто/відділення) — база, і вночі теж.
     order_hit = assist.try_order_details_reply(conv, text, history)
@@ -2383,7 +2508,6 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
     if can_direct_size:
         parsed_fit = fit_early.get("parsed") or sizing.parse_measurements(*recent_user)
         draft_now = db.get_draft(conv["id"])
-        had_fit = bool(draft_now.get("fit_size"))
         _remember_fit(
             conv["id"],
             size=fit_early.get("size"),
@@ -2407,10 +2531,6 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
                 draft_now["items"][0]["name"] = prod.get("name") or draft_now["items"][0]["name"]
                 draft_now["items"][0]["price"] = prod.get("price")
             db.save_draft(conv["id"], draft_now)
-        from . import humanize
-        if draft_now.get("interest_product_id") and not had_fit:
-            ack = humanize.measures_ack(product_name=draft_now.get("interest_product_name"))
-            await _send_customer_message(conv, ack)
         await _reply_size_availability(conv, fit_early["size"], draft_now)
         return {"handled": True}
     if not cfg.openai_api_key:
@@ -2483,7 +2603,7 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
     if draft:
         messages.append({"role": "system", "content": "Поточна чернетка: " + _trim(draft, 1200)})
         allowed_prices |= _money(_trim(draft, 1200))
-        if draft.get("fit_size"):
+        if draft.get("fit_size") and not draft.get("pause_sales"):
             bits = [f"підібраний розмір {draft['fit_size']}"]
             if draft.get("height_cm") and draft.get("weight_kg"):
                 bits.append(f"зріст {draft['height_cm']} / вага {draft['weight_kg']}")
@@ -2491,8 +2611,9 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
                 "role": "system",
                 "content": (
                     "Уже відомо: " + ", ".join(bits) + ". "
-                    "НЕ проси зріст і вагу знову. Для замовлення — ПІБ, телефон, місто, відділення НП. "
-                    "Наявність перевіряй check_stock саме на цей розмір."
+                    "Згадуй розмір лише якщо клієнт зараз про товар або замовлення. "
+                    "Не проси ПІБ, якщо він не погодився оформлювати. "
+                    "Вибачення, відмова від ціни і «+» після менеджера — не продаж."
                 ),
             })
     recent_user = _recent_user_texts(history, text, 6)
@@ -2533,11 +2654,12 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
             model=params["model"],
             messages=messages,
             tools=active_tools,
-            temperature=params["temperature"],
-            top_p=params["top_p"],
-            max_tokens=params["max_tokens"],
-            presence_penalty=params["presence_penalty"],
-            frequency_penalty=params["frequency_penalty"],
+            **_completion_kwargs(
+                params["model"],
+                max_tokens=params["max_tokens"],
+                temperature=params["temperature"],
+                top_p=params["top_p"],
+            ),
         )
         msg = resp.choices[0].message
         if not msg.tool_calls:

@@ -24,6 +24,79 @@ _TRIVIAL_ACK = re.compile(
 )
 
 
+_PARCEL_HOLD = re.compile(
+    r"нема[єе]\s+змоги\s+забр|не\s*можу\s+забр|сиджу\s+на\s+позиц|"
+    r"наступн\w+\s+тижн.{0,40}(оплач|замов)|"
+    r"зберіганн\w*\s+посил|посилк\w*.{0,30}поверн|"
+    r"вибач\w+.{0,120}(забр|посил|оплач|незручн)",
+    re.I,
+)
+_PRICE_DECLINE = re.compile(
+    r"без\s+скидк|без\s+знижк|не\s+интерес|не\s+цікав|"
+    r"дорого|ціна\s+не\s+підход|не\s+підход\w+\s+цін|"
+    r"пенсі|не\s+по\s+кишен",
+    re.I,
+)
+_LATER = re.compile(
+    r"пізніше|зарплат|не\s+зараз|потім\s+замов|ще\s+не\s+получив|"
+    r"напишу\s+пізніше|коли\s+буду\s+готов",
+    re.I,
+)
+
+
+def inbound_situation(text: str) -> str | None:
+    """Не-продаж: вибачення за посилку, відмова від ціни, коротке «+»."""
+    t = (text or "").strip()
+    if not t:
+        return None
+    if _PARCEL_HOLD.search(t):
+        return "parcel_hold"
+    if _PRICE_DECLINE.search(t):
+        return "price_decline"
+    if _LATER.search(t):
+        return "later"
+    if is_soft_ack(t) or re.search(r"дякую|спасибі|спасибо", t, re.I) and len(t) < 60:
+        return "soft_ack"
+    return None
+
+
+def parcel_hold_reply() -> str:
+    return (
+        "Зрозуміло, без проблем 👌 "
+        "Коли будете на місці — напишіть, оформимо знову. Бережіть себе."
+    )
+
+
+def later_reply() -> str:
+    return "Добре 👌 Пишіть, коли будете готові — підберемо і оформимо."
+
+
+def price_decline_reply(draft: dict | None) -> str:
+    d = draft or {}
+    item = (d.get("items") or [{}])[0] if d.get("items") else {}
+    if not isinstance(item, dict):
+        item = {}
+    name = item.get("name") or d.get("interest_product_name")
+    price = item.get("price")
+    old = item.get("old_price")
+    if (not name or not price) and d.get("interest_product_id"):
+        from . import db
+        prod = db.get_catalog_product(int(d["interest_product_id"])) or {}
+        name = name or prod.get("name")
+        price = price if price is not None else prod.get("price")
+    if name and price and old and int(old) > int(price):
+        return (
+            f"Розумію 👌 {name} зараз {price} грн замість {old} — це вже зі знижкою. "
+            "Якщо не підходить, нічого не оформлюємо."
+        )
+    if name and price:
+        return (
+            f"Розумію 👌 {name} зараз {price} грн. "
+            "Без додаткової знижки не тисну — напишіть, якщо передумаєте."
+        )
+    return "Розумію 👌 Без знижки нічого не оформлюємо. Напишіть, якщо зʼявиться інший варіант."
+
+
 def is_soft_ack(text: str) -> bool:
     """Коротке «ок/хорошо/дякую» без нового запиту."""
     t = (text or "").strip()
@@ -196,10 +269,12 @@ def llm_human_hints(draft: dict | None, history: list[dict]) -> str:
         lines.append(f"- Останнє вихідне в чаті: «{last}» — не повторюй той самий CTA.")
     if (draft or {}).get("meta_asked_size"):
         lines.append("- Meta вже просила параметри — не питай зріст/вагу вдруге; чекай цифри або відповідай по суті.")
-    if (draft or {}).get("fit_size"):
+    if (draft or {}).get("pause_sales"):
+        lines.append("- Продаж на паузі: не пропонуй розмір і не проси контакти.")
+    elif (draft or {}).get("fit_size"):
         lines.append(
-            f"- Розмір уже є: {(draft or {}).get('fit_size')}. "
-            "НЕ питай зріст/вагу. Далі — модель/наявність/ПІБ+телефон+НП."
+            f"- У чернетці є розмір {(draft or {}).get('fit_size')} — це фон. "
+            "Згадуй його лише якщо клієнт зараз про товар або замовлення. Не питай зріст знову."
         )
     if (draft or {}).get("out_of_range_notified"):
         lines.append("- Клієнт поза розмірним рядом — не пропонуй 4XL як «підійде», лише мʼяка допомога/менеджер.")
