@@ -56,21 +56,11 @@ def recover_interest_from_history(history: list[dict], draft: dict | None = None
         m_out = _PRODUCT_OUT.search(body)
         if m_out:
             blob = m_out.group(0)
-        found = inventory.resolve_products(blob, limit=3)
+        found = inventory.resolve_products(blob, limit=5)
         rows = found.get("products") or []
         if not rows:
             continue
-        pick = rows[0]
-        # якщо в тексті є конкретна модель — візьми її
-        low = body.lower()
-        for row in rows:
-            nm = (row.get("name") or "").lower()
-            if any(tok in low and tok in nm for tok in (
-                "bravo", "браво", "wolf", "alpha", "альфа", "delta", "дельта",
-                "zulu", "зулу", "charlie", "softshell",
-            )):
-                pick = row
-                break
+        pick = inventory.pick_best_product(blob, rows) or rows[0]
         d["interest_product_id"] = pick.get("product_id")
         d["interest_product_name"] = pick.get("name")
         return d

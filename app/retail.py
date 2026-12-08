@@ -178,10 +178,12 @@ def faq_reply(text: str) -> str | None:
 
 _COMPARE_TOKENS = (
     ("wolfhart", re.compile(r"wolfhart|вольфхарт|вольф", re.I)),
-    ("bravo softshell", re.compile(r"bravo\s*soft|браво\s*soft|softshell", re.I)),
+    ("alpha softshell", re.compile(r"alpha\s*soft|альфа\s*soft", re.I)),
+    ("bravo softshell", re.compile(r"bravo\s*soft|браво\s*soft", re.I)),
+    ("softshell", re.compile(r"(?<!alpha\s)(?<!bravo\s)(?<!альфа\s)(?<!браво\s)softshell|софтшел", re.I)),
     ("bravo", re.compile(r"\bbravo\b|\bбраво\b", re.I)),
-    ("alpha", re.compile(r"\balpha\b|\bальфа\b", re.I)),
-    ("delta", re.compile(r"\bdelta\b|\bдельта\b", re.I)),
+    ("alpha", re.compile(r"\balpha\b|\bальф\w*\b", re.I)),
+    ("delta", re.compile(r"\bdelta\b|\bдельт\w*\b", re.I)),
     ("zulu", re.compile(r"\bzulu\b|\bзулу\b", re.I)),
     ("charlie", re.compile(r"charlie|чарлі", re.I)),
 )
@@ -204,16 +206,8 @@ def compare_reply(text: str) -> str | None:
         return None
     cards = []
     for q in found_queries[:2]:
-        rows = (inventory.resolve_products(q, limit=3).get("products") or [])
-        pick = None
-        ql = q.lower()
-        for row in rows:
-            nm = (row.get("name") or "").lower()
-            if any(tok in nm for tok in ql.split() if len(tok) > 2):
-                pick = row
-                break
-        if not pick and rows:
-            pick = rows[0]
+        rows = (inventory.resolve_products(q, limit=5).get("products") or [])
+        pick = inventory.pick_best_product(q, rows) if rows else None
         if pick:
             cards.append(pick)
     if len(cards) < 2:

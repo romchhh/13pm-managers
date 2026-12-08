@@ -231,6 +231,118 @@ def complementary_products(product_name: str, size: str | None = None, limit: in
     return (resolve_products(q, limit=limit).get("products") or [])[:limit]
 
 
+# Довші / точніші ключі першими — щоб «alpha softshell» не зводилось лише до softshell.
+_MODEL_HINTS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("alpha softshell", ("alpha softshell", "альфа softshell", "alpha soft", "альфа soft")),
+    ("bravo softshell", ("bravo softshell", "браво softshell", "bravo soft", "браво soft")),
+    ("wolfhart", ("wolfhart", "вольфхарт", "wolf", "вольф")),
+    ("softshell", ("softshell", "софтшел")),
+    ("bravo", ("bravo", "браво")),
+    ("alpha", ("alpha", "альфа")),
+    ("delta", ("delta", "дельта")),
+    ("zulu", ("zulu", "зулу")),
+    ("charlie", ("charlie", "чарлі")),
+)
+
+
+def _fold_model_text(text: str) -> str:
+    t = (text or "").lower().replace("ё", "е")
+    for src, dst in (
+        ("вольфхарт", "wolfhart"),
+        ("альфою", "alpha"),
+        ("альфой", "alpha"),
+        ("альфу", "alpha"),
+        ("альфи", "alpha"),
+        ("альфа", "alpha"),
+        ("браво", "bravo"),
+        ("дельтою", "delta"),
+        ("дельтой", "delta"),
+        ("дельту", "delta"),
+        ("дельти", "delta"),
+        ("дельта", "delta"),
+        ("зулу", "zulu"),
+        ("чарлі", "charlie"),
+        ("софтшелл", "softshell"),
+        ("софтшел", "softshell"),
+        ("вольфа", "wolf"),
+        ("вольфу", "wolf"),
+        ("вольф", "wolf"),
+    ):
+        t = t.replace(src, dst)
+    # залишок стемів після відмін (« альф », « дельт »)
+    t = re.sub(r"\bальф\b", "alpha", t)
+    t = re.sub(r"\bдельт\b", "delta", t)
+    return t
+
+
+def detected_model_keys(text: str) -> list[str]:
+    """Які моделі згадані в запиті клієнта (у порядку специфічності)."""
+    low = _fold_model_text(text)
+    found: list[str] = []
+    for key, aliases in _MODEL_HINTS:
+        if any(a in low for a in aliases):
+            # softshell окремо не додаємо, якщо вже є alpha/bravo softshell
+            if key == "softshell" and any(x.endswith("softshell") and x != "softshell" for x in found):
+                continue
+            if key == "alpha" and "alpha softshell" in found:
+                continue
+            if key == "bravo" and "bravo softshell" in found:
+                continue
+            if key not in found:
+                found.append(key)
+    return found
+
+
+def pick_best_product(query: str, rows: list[dict] | None) -> dict | None:
+    """Обрати товар під конкретну модель з запиту (Alpha ≠ Softshell-куртка / Alpha Softshell)."""
+    if not rows:
+        return None
+    models = detected_model_keys(query)
+    if not models:
+        return rows[0]
+    q_soft = "softshell" in models or "alpha softshell" in models or "bravo softshell" in models
+
+    def _name(row: dict) -> str:
+        return _fold_model_text(row.get("name") or "")
+
+    for model in models:
+        for row in rows:
+            nm = _name(row)
+            if model == "alpha":
+                if "alpha" not in nm:
+                    continue
+                # звичайна Alpha, не утеплений Softshell
+                if "softshell" in nm and not q_soft:
+                    continue
+                return row
+            if model == "alpha softshell":
+                if "alpha" in nm and "softshell" in nm:
+                    return row
+            if model == "softshell":
+                # куртка Softshell, не штани Alpha Softshell
+                if "softshell" in nm and "курт" in nm:
+                    return row
+                if "softshell" in nm and "alpha" not in nm:
+                    return row
+            if model == "bravo":
+                if "bravo" in nm and "softshell" not in nm:
+                    return row
+            if model == "bravo softshell":
+                if ("bravo" in nm and "softshell" in nm) or ("softshell" in nm and "курт" in nm):
+                    return row
+            if model in ("wolfhart", "delta", "zulu", "charlie"):
+                token = "wolf" if model == "wolfhart" else model
+                if token in nm:
+                    return row
+    # фолбек: перший рядок, де є хоч один токен моделі з запиту
+    for model in models:
+        token = "wolf" if model == "wolfhart" else model.split()[0]
+        for row in rows:
+            if token in _name(row):
+                return row
+    return rows[0]
+
+
 def resolve_products(query: str, limit: int = 6) -> dict:
     q = (query or "").strip()
     if not q:
@@ -244,6 +356,10 @@ def resolve_products(query: str, limit: int = 6) -> dict:
         ordered.append((1 if kit else 0, index, product))
     ordered.sort()
     cards = [enrich_product_card(product) for _, _, product in ordered[:limit]]
+    # Точна модель з запиту — першою (Alpha / Softshell / WOLFHART…)
+    best = pick_best_product(q, cards)
+    if best and cards and best is not cards[0]:
+        cards = [best] + [c for c in cards if c.get("product_id") != best.get("product_id")]
     return {
         "ok": bool(cards),
         "products": cards,

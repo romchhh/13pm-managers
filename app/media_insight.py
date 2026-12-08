@@ -14,7 +14,7 @@ from .config import cfg
 log = logging.getLogger("media_insight")
 
 _PRODUCT_HINT = re.compile(
-    r"wolfhart|вольфхарт|bravo|браво|alpha|альфа|delta|дельта|zulu|зулу|charlie|чарлі|olive|олів|"
+    r"wolfhart|вольфхарт|bravo|браво|alpha|альф\w*|delta|дельт\w*|zulu|зулу|charlie|чарлі|olive|олів|"
     r"softshell|софтшел|куртк|штани|худі|hoodie|жилет|кітель|13pm|флісов|"
     r"\d[\d\s.,]*\s*₴|\d[\d\s.,]*\s*грн",
     re.I,

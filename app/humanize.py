@@ -11,8 +11,8 @@ _OFF_TOPIC = re.compile(
     re.I,
 )
 _RETAIL_SIGNAL = re.compile(
-    r"13pm|тактич|штан|куртк|худі|кофт|wolf|вольф|bravo|браво|alpha|альфа|"
-    r"delta|дельта|zulu|зулу|softshell|розмір|зріст|ваг|нової\s+пошт|накладн|"
+    r"13pm|тактич|штан|куртк|худі|кофт|wolf|вольф|bravo|браво|alpha|альф\w*|"
+    r"delta|дельт\w*|zulu|зулу|softshell|розмір|зріст|ваг|нової\s+пошт|накладн|"
     r"cat_pants|cat_jacket|замовити|наявн",
     re.I,
 )

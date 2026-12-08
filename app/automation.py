@@ -50,7 +50,7 @@ _ASKS_PAY = re.compile(
 )
 
 _PRODUCT_FROM_AUTO = re.compile(
-    r"wolfhart|вольфхарт|bravo|браво|alpha|альфа|delta|дельта|"
+    r"wolfhart|вольфхарт|bravo|браво|alpha|альф\w*|delta|дельт\w*|"
     r"zulu|зулу|charlie|чарлі|olive|олів|softshell|софтшел",
     re.I,
 )
@@ -278,20 +278,9 @@ def absorb_page_echo(conv_id: int, text: str) -> dict:
         # резолв саме за токеном моделі, не за всім текстом («куртка» тягнула Softshell замість WOLFHART)
         try:
             from . import inventory
-            found = inventory.resolve_products(token, limit=3)
+            found = inventory.resolve_products(token, limit=5)
             rows = found.get("products") or []
-            token_l = token.lower()
-            pick = None
-            for row in rows:
-                nm = (row.get("name") or "").lower()
-                if token_l in nm or any(
-                    k in nm for k in ("wolf", "bravo", "alpha", "delta", "zulu", "charlie", "olive")
-                    if k in token_l or token_l in k
-                ):
-                    pick = row
-                    break
-            if not pick and rows:
-                pick = rows[0]
+            pick = inventory.pick_best_product(token, rows) if rows else None
             if pick:
                 draft["interest_product_id"] = pick.get("product_id")
                 draft["interest_product_name"] = pick.get("name") or draft["interest_product_name"]

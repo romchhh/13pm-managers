@@ -966,12 +966,34 @@ _SEARCH_FOLDS = (
     ("софтшел", "softshell"),
     ("ріпстоп", "ripstop"),
     ("рипстоп", "ripstop"),
+    # відмінки моделей (альфу / дельту…) — довші форми першими
     ("браво", "bravo"),
+    ("альфою", "alpha"),
+    ("альфой", "alpha"),
+    ("альфу", "alpha"),
+    ("альфи", "alpha"),
     ("альфа", "alpha"),
+    ("дельтою", "delta"),
+    ("дельтой", "delta"),
+    ("дельту", "delta"),
+    ("дельти", "delta"),
     ("дельта", "delta"),
+    ("зулу", "zulu"),
+    ("вольфа", "wolf"),
+    ("вольфу", "wolf"),
     ("вольф", "wolf"),
     ("вульф", "wolf"),
 )
+
+# Після стемінгу «альф» з «альфу» тощо
+_STEM_MODEL = {
+    "альф": "alpha",
+    "дельт": "delta",
+    "брав": "bravo",
+    "вольф": "wolf",
+    "вульф": "wolf",
+    "софтшел": "softshell",
+}
 
 
 def _search_tokens(query: str) -> list[str]:
@@ -984,6 +1006,8 @@ def _search_tokens(query: str) -> list[str]:
         if token in _SEARCH_STOP or len(token) < 3:
             continue
         stem = _search_stem(token)
+        stem = _STEM_MODEL.get(stem, stem)
+        stem = _STEM_MODEL.get(token, stem)
         if stem and stem not in out:
             out.append(stem)
     return out
@@ -1020,6 +1044,23 @@ def _score_catalog_product(product: dict, q: str, tokens: list[str]) -> int:
         score += 10
     if "комплект" in name and "комплект" not in q:
         score -= 7
+    # «Альфа» ≠ «Alpha Softshell»; «софтшел» без alpha ≠ штани Alpha Softshell
+    q_soft = "softshell" in q or "софтшел" in q or "softshell" in tokens
+    q_alpha = "alpha" in tokens
+    q_pants = "штан" in q or any(t.startswith("штан") for t in tokens)
+    q_jacket = "курт" in q or any(t.startswith("курт") for t in tokens)
+    if q_alpha and not q_soft and "softshell" in name:
+        score -= 12
+    if q_soft and not q_alpha and "alpha" in name and "штан" in name:
+        score -= 10
+    if q_soft and not q_alpha and "курт" in name and "softshell" in name:
+        score += 8
+    if q_pants and "штан" in name:
+        score += 3
+    if q_jacket and "курт" in name:
+        score += 3
+    if q_jacket and "штан" in name:
+        score -= 4
     return score
 
 

@@ -1308,7 +1308,7 @@ def _wants_size_help(text: str) -> bool:
 
 
 _PRODUCT_MENTION = re.compile(
-    r"браво|alpha|альфа|delta|дельта|куртк|штани|штан|кофт|худі|hoodie|"
+    r"браво|alpha|альф\w*|delta|дельт\w*|куртк|штани|штан|кофт|худі|hoodie|"
     r"wolfhart|вольфхарт|wolf|зулу|zulu|charlie|"
     r"softshell|софтшел|поло|жилет|кітель|cat_pants|cat_jacket|cat_hoodie|cat_other",
     re.I,
@@ -1390,17 +1390,12 @@ async def _try_product_from_context(
     blob = ctx if _PRODUCT_MENTION.search(ctx) else inbound
     if not _PRODUCT_MENTION.search(blob):
         return None
-    found = inventory.resolve_products(blob, limit=3)
+    found = inventory.resolve_products(blob, limit=5)
     rows = found.get("products") or []
     if not rows:
         return None
-    top = rows[0]
-    if len(rows) > 1 and re.search(r"wolf|bravo|delta|alpha|charlie|зулу|softshell", blob, re.I):
-        for row in rows:
-            nm = (row.get("name") or "").lower()
-            if any(k in nm for k in ("wolf", "bravo", "delta", "alpha", "charlie", "zulu", "softshell", "зулу")):
-                top = row
-                break
+    # Alpha ≠ Softshell-куртка / Alpha Softshell; беремо токен з повідомлення клієнта
+    top = inventory.pick_best_product(blob, rows) or rows[0]
     size = draft.get("fit_size")
     draft["interest_product_id"] = top.get("product_id")
     draft["interest_product_name"] = top.get("name")
