@@ -46,6 +46,40 @@ def extract_size(text: str) -> str | None:
     return normalize_size(m.group("s"))
 
 
+# Явний вибір літери («Я думаю L», «Можливо L», «розмір L відправимо»).
+# Не плутати з «чи є розмір L?» — це stock_ask.
+_SIZE_PREF_RE = re.compile(
+    r"(?:^|\b)(?:я\s+)?(?:думаю|можливо|краще|беру|хочу|давайте|"
+    r"зроб(?:и|іть)|відправ\w*|оформ\w*|залиша\w*|лиш\w*)\s+"
+    r"(?:розмір\s+)?(?P<s>4XL|3XL|2XL|XXL|XL|XS|S|M|L)\b"
+    r"|(?:^|\b)розмір\s+(?P<s2>4XL|3XL|2XL|XXL|XL|XS|S|M|L)\b"
+    r"|^(?P<s3>4XL|3XL|2XL|XXL|XL|XS|S|M|L)\s*[!?.]*$",
+    re.I,
+)
+_SIZE_QUESTION = re.compile(
+    r"чи\s+є|є\s+в\s+наявн|наявн|які\s+розмір|підкаж\w*.{0,12}розмір",
+    re.I,
+)
+
+
+def extract_size_preference(text: str) -> str | None:
+    """Літера, яку клієнт свідомо обирає (не реклама і не «чи є L?»)."""
+    t = (text or "").strip()
+    if not t or len(t) > 160:
+        return None
+    if re.search(r"трафик|трафік|копия|копія|fb\b|instagram", t, re.I):
+        return None
+    if _SIZE_QUESTION.search(t) and not re.search(
+        r"думаю|можливо|краще|беру|відправ|оформ|залиша", t, re.I
+    ):
+        return None
+    m = _SIZE_PREF_RE.search(t)
+    if not m:
+        return None
+    raw = m.group("s") or m.group("s2") or m.group("s3")
+    return normalize_size(raw)
+
+
 def _sizes_in_stock(product: dict) -> list[dict]:
     out = []
     for s in product.get("sizes") or []:
@@ -437,12 +471,29 @@ def message_hints(text: str, draft: dict | None = None) -> str | None:
             "і відповідай майже дослівно полем say. Не проси зріст/вагу знову."
         )
     has_items = bool(draft.get("items"))
+    # Уже є конкретна модель (WOLFHART тощо) — не пропонуй знову Softshell / CAT_*
+    interest = (draft.get("interest_product_name") or "")
+    if draft.get("interest_product_id") and re.search(
+        r"wolf|bravo|delta|zulu|charlie|alpha", interest, re.I
+    ):
+        sz = draft.get("fit_size") or ""
+        return (
+            f"У чернетці вже модель {interest}"
+            + (f", розмір {sz}" if sz else "")
+            + ". НЕ змінюй на Softshell і не питай категорію знову. "
+            "check_stock на цю модель, далі оформлення (ПІБ/тел/НП) або підтвердження."
+        )
     if re.search(r"\bcat_pants\b|штани", t) and not re.search(r"браво|alpha|альфа|delta|дельта", t):
         return (
             "Клієнт обрав категорію штани. Виклич find_products_by_size(size=fit_size або з чернетки, query='штани') "
             "або resolve_products('штани'). Коротко порівняй 2–3 моделі + ціни + наявність розміру. Запитай яку беремо."
         )
     if re.search(r"\bcat_jacket\b|куртк", t) and not re.search(r"wolf|softshell|софтшел", t):
+        if draft.get("interest_product_id"):
+            return (
+                f"Клієнт підтвердив куртку; у чернетці вже {interest or 'модель'}. "
+                "Не резолви Softshell замість неї. check_stock / оформлення."
+            )
         return (
             "Клієнт обрав категорію куртки. Виклич find_products_by_size(..., query='куртка') або resolve_products('куртка'). "
             "Порівняй Softshell / Wolfhart коротко, запропонуй фото і вибір."
@@ -490,11 +541,13 @@ def message_hints(text: str, draft: dict | None = None) -> str | None:
             "або «Так, підкажу 👌 Напишіть зріст і вагу — перевірю розмір і наявність. Відповім одразу ⚡». "
             "Не став розмір і не шли список літер, поки немає замірів."
         )
-    size = extract_size(text)
+    size = extract_size_preference(text) or (
+        extract_size(text) if not re.search(r"трафик|трафік|копия|fb\b", text or "", re.I) else None
+    )
     if size:
         hints.append(
-            f"У повідомленні згадано розмір {size}: перед твердженням про наявність виклич "
-            f"find_products_by_size(size={size!r}) або check_stock."
+            f"У повідомленні згадано розмір {size}: збережи fit_size={size!r} (явний вибір клієнта "
+            f"важливіший за підбір зі зросту/ваги), check_stock / find_products_by_size."
         )
     if re.search(r"pay_full|pay_cod|післяплат|накладен|при отриманн|онлайн оплат", t):
         return (

@@ -297,7 +297,12 @@ def order_stage(draft: dict | None) -> str:
         isinstance(it, dict) and it.get("product_id") and it.get("size")
         for it in items
     )
-    has_contact = bool(d.get("phone") and d.get("name"))
+    from . import assist as _assist
+    has_contact = bool(
+        d.get("phone")
+        and d.get("name")
+        and not _assist.is_bad_recipient_name(d.get("name"))
+    )
     has_delivery = bool(d.get("delivery_raw") or d.get("city_ref") or d.get("warehouse_ref"))
     if has_sized_item and has_contact and has_delivery:
         if d.get("order_confirmed"):
@@ -361,25 +366,45 @@ def stage_hint(draft: dict | None) -> str:
     )
 
 
-def order_recap(draft: dict | None) -> str:
-    d = draft or {}
+def order_recap(draft: dict | None, history: list[dict] | None = None) -> str:
+    from . import assist, draft_ops
+
+    # Recap завжди на самовідновленій чернетці (не маскувати баги лише в тексті)
+    d = draft_ops.reconcile_draft(draft or {}, history or [])
     items = d.get("items") or []
     lines = ["Перевіримо замовлення:"]
     if items and isinstance(items[0], dict):
         it = items[0]
-        size = it.get("size") or d.get("fit_size") or "?"
+        size = d.get("fit_size") or it.get("size") or "?"
         price = it.get("price")
         price_bit = f" — {price} грн" if price else ""
         lines.append(f"• {it.get('name') or 'товар'}, розмір {size}{price_bit}")
     name = d.get("name")
-    phone = d.get("phone")
-    if name:
+    delivery = (d.get("delivery_raw") or "").strip()
+    if assist.is_bad_recipient_name(name) and delivery:
+        fixed = assist.extract_recipient_name(delivery)
+        if fixed:
+            name = fixed
+    phone = d.get("phone") or (assist.extract_phone(delivery) if delivery else None)
+    if name and not assist.is_bad_recipient_name(name):
         lines.append(f"• Отримувач: {name}")
     if phone:
         lines.append(f"• Тел: {phone}")
-    delivery = (d.get("delivery_raw") or "").strip()
     if delivery:
-        lines.append(f"• Доставка: {delivery[:120]}")
+        # Не дублювати весь блок, якщо ПІБ+тел уже окремо
+        short = delivery
+        if name and name in short:
+            # лишаємо місто/відділення
+            parts = [ln.strip() for ln in short.splitlines() if ln.strip()]
+            keep = []
+            for ln in parts:
+                if name and name in ln:
+                    continue
+                if phone and re.sub(r"\D", "", phone)[-9:] in re.sub(r"\D", "", ln):
+                    continue
+                keep.append(ln)
+            short = ", ".join(keep) if keep else short
+        lines.append(f"• Доставка: {short[:120]}")
     lines.append("Все вірно?")
     return "\n".join(lines)
 

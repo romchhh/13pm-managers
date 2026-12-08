@@ -89,3 +89,108 @@ def test_absorb_wolfhart_from_ad_label():
     assert "WOLFHART" in (d.get("interest_product_name") or "").upper() or "вольф" in (
         d.get("interest_product_name") or ""
     ).lower()
+
+
+def test_recipient_name_not_kopiya():
+    from app.assist import extract_recipient_name, is_bad_recipient_name
+    from app.retail import order_recap
+
+    assert is_bad_recipient_name("Копия\nДопоможіть") is True
+    assert is_bad_recipient_name("Копия Допоможіть") is True
+    real = """Ходаковський Сергій Володимирович 
+0979671555
+м.Рівне
+Нова пошта номер32"""
+    assert extract_recipient_name(real) == "Ходаковський Сергій Володимирович"
+    recap = order_recap({
+        "items": [{"name": "Куртка 13PM SOFTSHELL", "size": "XL", "price": 2999}],
+        "name": "Копия\nДопоможіть",
+        "phone": "380979671555",
+        "delivery_raw": real,
+    })
+    assert "Ходаковський" in recap
+    assert "Копия" not in recap
+
+
+def test_size_preference_overrides_fit():
+    from app.inventory import extract_size_preference
+    from app.retail import order_recap
+
+    assert extract_size_preference("Я думаю L") == "L"
+    assert extract_size_preference("Можливо L") == "L"
+    assert extract_size_preference("Розмір L відправимо") == "L"
+    assert extract_size_preference("L") == "L"
+    assert extract_size_preference('WOLFHART "Трафик" 26.10 30-45 М FB') is None
+    # recap бере fit_size, не застарілий XL в items
+    recap = order_recap({
+        "items": [{"name": "WOLFHART без шевронів", "size": "XL", "price": 5299}],
+        "fit_size": "L",
+        "name": "Ходаковський Сергій Володимирович",
+        "phone": "380979671555",
+        "delivery_raw": "м.Рівне\nНова пошта номер32",
+    })
+    assert "розмір L" in recap
+    assert "XL" not in recap
+
+
+def test_repair_softshell_to_wolfhart():
+    from app.draft_ops import repair_softshell_vs_named_model
+
+    history = [
+        {
+            "direction": "in",
+            "text": 'WOLFHART "Трафик" 26.10 30-45 М FB',
+        },
+        {"direction": "in", "text": "Куртку"},
+        {"direction": "in", "text": "А куртку замовляю."},
+    ]
+    draft = repair_softshell_vs_named_model(
+        {
+            "interest_product_id": 28,
+            "interest_product_name": "Куртка 13PM SOFTSHELL без шеврону",
+            "fit_size": "L",
+            "items": [{
+                "product_id": 28,
+                "name": "Куртка 13PM SOFTSHELL без шеврону",
+                "size": "XL",
+                "price": 2999,
+            }],
+        },
+        history,
+    )
+    assert "WOLFHART" in (draft.get("interest_product_name") or "").upper()
+    assert "SOFTSHELL" not in (draft.get("items") or [{}])[0].get("name", "").upper()
+    assert draft["items"][0]["size"] == "L" or draft.get("fit_size") == "L"
+
+
+def test_manager_sales_echo_not_automated():
+    from app import automation
+
+    assert automation.is_live_manager_echo("🟩 Продажи   штани ALPHA") is True
+    assert automation.is_automated_page_echo("🟩 Продажи   штани ALPHA") is False
+    # Meta-like size ask — авто, не менеджер
+    meta_ask = (
+        "З радістю допоможу 👍\n"
+        "Напишіть ваш зріст і вагу — підберу розмір, щоб сів ідеально\n"
+        "Відповім одразу ⚡"
+    )
+    assert automation.is_automated_page_echo(meta_ask) is True
+    assert automation.cta_kind(meta_ask) == "size_ask"
+
+
+def test_no_second_size_ask_after_outbound():
+    from app import automation
+
+    hist = [
+        {"direction": "in", "text": "Допоможіть підібрати розмір", "created_at": 100},
+        {
+            "direction": "out",
+            "sender": "bot",
+            "text": "З радістю допоможу 👍 Напишіть ваш зріст і вагу — підберу розмір",
+            "created_at": 110,
+        },
+        {"direction": "out", "sender": "page", "text": "🟩 Продажи штани ALPHA", "created_at": 120},
+    ]
+    assert automation.recently_asked_measurements(hist) is True
+    assert automation.page_or_manager_replied_after_inbound(hist) is True
+    assert automation.is_live_manager_echo("🟩 Продажи штани ALPHA") is True

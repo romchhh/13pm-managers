@@ -31,7 +31,9 @@ _META_AUTO = re.compile(
     r"надішл\w*\s+зріст,\s*ваг\w*\s+та\s+міст|"
     r"зріст,\s*ваг\w*\s+та\s+міст|"
     r"без\s+проблем.{0,40}надішл\w*.{0,40}зріст|"
-    r"з\s+радістю.{0,40}надішл\w*.{0,40}зріст|"
+    r"з\s+радістю.{0,80}(?:надішл|напиш)\w*.{0,40}зріст|"
+    r"підберу\s+розмір,?\s+щоб\s+сів|"
+    r"відповім\s+одразу|"
     r"замовити\s+новою\s+поштою|"
     r"обирайте,?\s+будь\s+ласка,?\s+спосіб\s+оплат|"
     r"ваше\s+замовлення\s+готове\s+до\s+відправк|"
@@ -41,6 +43,16 @@ _META_AUTO = re.compile(
     r"этот\s+чат\s+создан\s+facebook|"
     r"ви\s+відповідаєте\s+на\s+коментар|"
     r"діє\s+знижка\s+на\s+",
+    re.I,
+)
+
+# Явний менеджер / відділ продажів у Meta Inbox (не FAQ)
+_MANAGER_MARKER = re.compile(
+    r"🟩|"
+    r"^\s*продаж[иі]\b|"
+    r"відділ\s+продаж|"
+    r"менеджер\s+(?:зв|напи|підключ)|"
+    r"перев[еі]р(ю|имо|или)\s+менеджер",
     re.I,
 )
 
@@ -187,6 +199,21 @@ def sale_in_progress(history: list[dict] | None = None, draft: dict | None = Non
     return False
 
 
+def is_live_manager_echo(text: str) -> bool:
+    """Ручний менеджер / відділ продажів — бот має замовкнути (mode=human)."""
+    t = (text or "").strip()
+    if not t:
+        return False
+    if is_shipment_message(t):
+        return True
+    from . import draft_ops
+    if draft_ops.is_manager_order_lock(t):
+        return True
+    if _MANAGER_MARKER.search(t):
+        return True
+    return False
+
+
 def is_automated_page_echo(text: str) -> bool:
     """Echo від Meta Ads / FAQ / commerce — не ручний менеджер.
 
@@ -196,10 +223,8 @@ def is_automated_page_echo(text: str) -> bool:
     t = (text or "").strip()
     if not t:
         return False
-    if is_shipment_message(t):
-        return False
-    from . import draft_ops
-    if draft_ops.is_manager_order_lock(t):
+    # Спочатку менеджер / продажі — ніколи не вважати авто-FAQ
+    if is_live_manager_echo(t):
         return False
     low = t.lower()
     # Лише явні шаблони Meta Ads / commerce — не будь-яке «напишіть зріст»
@@ -218,7 +243,7 @@ def is_automated_page_echo(text: str) -> bool:
     return False
 
 
-def page_or_manager_replied_after_inbound(messages: list[dict], *, within_sec: int = 120) -> bool:
+def page_or_manager_replied_after_inbound(messages: list[dict], *, within_sec: int = 600) -> bool:
     """Менеджер/сторінка вже відповіли після останнього inbound — бот мовчить."""
     last_in_ts = 0
     for m in reversed(messages):
@@ -237,10 +262,12 @@ def page_or_manager_replied_after_inbound(messages: list[dict], *, within_sec: i
         ts = int(m.get("created_at") or 0)
         if ts < last_in_ts:
             break
-        if now_ts - ts > within_sec and ts - last_in_ts > within_sec:
-            continue
         body = m.get("text") or ""
-        # Meta Ads FAQ — теж «хтось уже відповів», бот не дублює
+        # Ручний менеджер / продажі — довше тримаємо тишу
+        window = 3600 if is_live_manager_echo(body) else within_sec
+        if now_ts - ts > window and ts - last_in_ts > window:
+            continue
+        # Meta Ads FAQ — теж «хтось уже відповів», бот не дублює size/pay CTA
         return True
     return False
 
@@ -267,16 +294,42 @@ def draft_has_measures(draft: dict | None) -> bool:
     return False
 
 
+def sync_ask_flags_from_history(conv_id: int, history: list[dict] | None = None) -> dict:
+    """Підтягнути meta_asked_size/pay з уже надісланих out (антидубль між ходами)."""
+    draft = db.get_draft(conv_id)
+    history = history if history is not None else db.list_messages(conv_id, limit=24)
+    changed = False
+    if not draft.get("meta_asked_size") and recently_asked_measurements(history):
+        draft["meta_asked_size"] = True
+        changed = True
+    if not draft.get("meta_asked_pay") and recently_offered_pay(history):
+        draft["meta_asked_pay"] = True
+        changed = True
+    if changed:
+        db.save_draft(conv_id, draft)
+    return draft
+
+
 def should_ask_measurements(conv_id: int, draft: dict | None = None) -> bool:
     """False = вже питали / уже є параметри — не спамити «зріст і вагу»."""
-    d = draft if draft is not None else db.get_draft(conv_id)
+    history = db.list_messages(conv_id, limit=24)
+    d = sync_ask_flags_from_history(conv_id, history) if draft is None else draft
+    if draft is not None and not d.get("meta_asked_size") and recently_asked_measurements(history):
+        d = dict(d)
+        d["meta_asked_size"] = True
     if draft_has_measures(d) or d.get("meta_asked_size"):
         return False
-    history = db.list_messages(conv_id, limit=20)
     if recently_asked_measurements(history):
         return False
     return True
 
+
+def mark_size_asked(conv_id: int) -> None:
+    draft = db.get_draft(conv_id)
+    if draft.get("meta_asked_size"):
+        return
+    draft["meta_asked_size"] = True
+    db.save_draft(conv_id, draft)
 
 def recently_offered_pay(messages: list[dict], *, limit: int = 10) -> bool:
     for m in messages[-limit:]:
@@ -380,7 +433,9 @@ def absorb_page_echo(conv_id: int, text: str) -> dict:
         draft["payment_choice_sent"] = True
         changed = True
     m = _PRODUCT_FROM_AUTO.search(t)
-    if m and not draft.get("interest_product_id"):
+    # Менеджер назвав модель — можна оновити навіть якщо була інша
+    force_product = is_live_manager_echo(t)
+    if m and (force_product or not draft.get("interest_product_id")):
         token = m.group(0)
         draft["interest_product_name"] = token.upper() if token.isascii() else token
         # резолв саме за токеном моделі, не за всім текстом («куртка» тягнула Softshell замість WOLFHART)

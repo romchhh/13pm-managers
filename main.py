@@ -577,12 +577,17 @@ async def handle_echo(ev: dict) -> None:
             except Exception:
                 log.exception("mark shipment")
             log.info("Echo ТТН/відправка → mode=human conv=%s", conv["id"])
-        elif draft_ops.is_manager_order_lock(text):
+        elif automation.is_live_manager_echo(text) or draft_ops.is_manager_order_lock(text):
+            # «🟩 Продажи / штани ALPHA» тощо — менеджер уже в чаті, бот мовчить
             assist.cancel_timer(conv["id"])
             debounce.cancel(conv["id"])
             db.set_mode(conv["id"], "human")
             db.clear_needs_human(conv["id"])
-            log.info("Echo менеджер lock → mode=human conv=%s (без shipment flags)", conv["id"])
+            try:
+                automation.absorb_page_echo(conv["id"], text)
+            except Exception:
+                log.exception("absorb manager product echo")
+            log.info("Echo менеджер/продажі → mode=human conv=%s text=%s", conv["id"], (text or "")[:80])
         # Авто Meta Ads — лишаємо mode=bot, але скасовуємо відкладену відповідь (антидубль).
         elif automation.is_automated_page_echo(text):
             assist.cancel_timer(conv["id"])
@@ -600,6 +605,10 @@ async def handle_echo(ev: dict) -> None:
             debounce.cancel(conv["id"])
             db.set_mode(conv["id"], "human")
             db.clear_needs_human(conv["id"])
+            try:
+                automation.absorb_page_echo(conv["id"], text)
+            except Exception:
+                log.exception("absorb page echo")
             log.info("Echo менеджера → mode=human conv=%s text=%s", conv["id"], (text or "")[:80])
         hub.publish({"type": "message", "conversation_id": conv["id"]})
 

@@ -1,4 +1,8 @@
-"""Відновлення чернетки замовлення з контексту діалогу (interest / історія)."""
+"""Відновлення чернетки замовлення з контексту діалогу (interest / історія).
+
+Єдине джерело правди — reconcile_draft(): товар, розмір, контакти.
+Викликати перед save / recap / оплатою / LLM-контекстом.
+"""
 from __future__ import annotations
 
 import re
@@ -7,11 +11,43 @@ from typing import Any
 from . import db, inventory
 
 _PRODUCT_OUT = re.compile(
-    r"(?:бачу|беремо|перевірили)[^.!\n]{0,40}?"
+    r"(?:бачу|беремо|перевірили|оформлюємо|перевіримо)[^.!\n]{0,40}?"
     r"(штани|куртк\w*|худі|кофт\w*|wolfhart|bravo|alpha|delta|zulu|зулу|charlie|softshell)"
     r"[^.!\n]{0,60}",
     re.I,
 )
+
+# Іменована модель важливіша за «просто куртка Softshell»
+_MODEL_SCORE = (
+    (re.compile(r"wolfhart|вольфхарт|\bwolf\b", re.I), 100),
+    (re.compile(r"bravo|браво", re.I), 90),
+    (re.compile(r"delta|дельта", re.I), 90),
+    (re.compile(r"zulu|зулу", re.I), 90),
+    (re.compile(r"charlie", re.I), 90),
+    (re.compile(r"alpha\s*softshell|альф\w*\s*soft", re.I), 80),
+    (re.compile(r"\balpha\b|альф\w*", re.I), 70),
+    (re.compile(r"softshell|софтшел|13pm\s*soft", re.I), 35),
+)
+_SPECIFIC_MODEL = re.compile(
+    r"wolfhart|вольфхарт|\bwolf\b|bravo|браво|delta|дельта|"
+    r"zulu|зулу|charlie|alpha|альф\w*",
+    re.I,
+)
+_GENERIC_SOFTSHELL = re.compile(r"softshell|софтшел|13pm\s*soft", re.I)
+_CATEGORY_ONLY = re.compile(
+    r"^(?:так[,.]?\s*)?(?:беру\s+|замовляю\s+|хочу\s+)?"
+    r"(?:штани|куртк\w*|худі|кофт\w*|інше)\s*[!?.]*$",
+    re.I,
+)
+
+
+def product_score(text: str | None) -> int:
+    t = text or ""
+    best = 0
+    for rx, score in _MODEL_SCORE:
+        if rx.search(t):
+            best = max(best, score)
+    return best
 
 
 def ensure_items_from_interest(draft: dict) -> dict:
@@ -40,6 +76,80 @@ def ensure_items_from_interest(draft: dict) -> dict:
     return d
 
 
+def sync_item_sizes(draft: dict | None, size: str | None = None) -> dict:
+    """Підтягнути items[].size до fit_size (або переданого size)."""
+    d = dict(draft or {})
+    sz = inventory.normalize_size(size or d.get("fit_size") or "")
+    if not sz:
+        return d
+    d["fit_size"] = sz
+    items = d.get("items") or []
+    changed = False
+    out = []
+    for it in items:
+        if not isinstance(it, dict):
+            out.append(it)
+            continue
+        row = dict(it)
+        if row.get("size") != sz:
+            row["size"] = sz
+            changed = True
+        out.append(row)
+    if changed or out:
+        d["items"] = out
+    return d
+
+
+def apply_product_pick(draft: dict | None, pick: dict, *, size: str | None = None) -> dict:
+    """Записати обрану модель у interest + items (з каталогу)."""
+    d = dict(draft or {})
+    if not pick or not pick.get("product_id"):
+        return d
+    try:
+        pid = int(pick["product_id"])
+    except (TypeError, ValueError):
+        return d
+    prod = db.get_catalog_product(pid) or pick
+    name = prod.get("name") or pick.get("name")
+    price = prod.get("price") if prod.get("price") is not None else pick.get("price")
+    d["interest_product_id"] = pid
+    d["interest_product_name"] = name
+    sz = inventory.normalize_size(size or d.get("fit_size") or "")
+    items = d.get("items") or []
+    if items and isinstance(items[0], dict):
+        row = dict(items[0])
+        row.update({
+            "product_id": pid,
+            "name": name,
+            "price": price if price is not None else row.get("price"),
+            "quantity": row.get("quantity") or 1,
+        })
+        if sz:
+            row["size"] = sz
+        d["items"] = [row] + list(items[1:])
+    elif sz:
+        d["fit_size"] = sz
+        d = ensure_items_from_interest(d)
+    return d
+
+
+def _resolve_named_from_text(blob: str) -> dict | None:
+    if not blob or not _SPECIFIC_MODEL.search(blob):
+        return None
+    if _CATEGORY_ONLY.match(blob.strip()):
+        return None
+    found = inventory.resolve_products(blob, limit=5)
+    rows = found.get("products") or []
+    if not rows:
+        return None
+    pick = inventory.pick_best_product(blob, rows) or rows[0]
+    if product_score(pick.get("name") or "") < 70:
+        # Не піднімати generic Softshell з «куртка»
+        if not _SPECIFIC_MODEL.search(blob):
+            return None
+    return pick
+
+
 def recover_interest_from_history(history: list[dict], draft: dict | None = None) -> dict:
     """Витягнути модель з останніх out («Бачу Штани BRAVO») якщо в чернетці порожньо."""
     d = dict(draft or {})
@@ -51,7 +161,6 @@ def recover_interest_from_history(history: list[dict], draft: dict | None = None
         body = (m.get("text") or "").strip()
         if not body:
             continue
-        # спочатку точний resolve по рядку з «Бачу …»
         blob = body
         m_out = _PRODUCT_OUT.search(body)
         if m_out:
@@ -70,35 +179,217 @@ def recover_interest_from_history(history: list[dict], draft: dict | None = None
 def absorb_product_mention(draft: dict | None, text: str) -> dict:
     """Витягнути WOLFHART/BRAVO тощо з повідомлення клієнта (вкл. ярлик реклами)."""
     d = dict(draft or {})
-    if d.get("interest_product_id") or d.get("items"):
-        return d
     blob = (text or "").strip()
-    if not blob:
+    if not blob or _CATEGORY_ONLY.match(blob):
         return d
-    # Ярлик «WOLFHART … Трафик …» — беремо перший токен моделі
-    found = inventory.resolve_products(blob, limit=5)
-    rows = found.get("products") or []
-    if not rows:
+    pick = _resolve_named_from_text(blob)
+    if not pick:
+        # Фоллбек: повний resolve лише якщо чернетка порожня
+        if d.get("interest_product_id") or d.get("items"):
+            return d
+        found = inventory.resolve_products(blob, limit=5)
+        rows = found.get("products") or []
+        if not rows:
+            return d
+        pick = inventory.pick_best_product(blob, rows) or rows[0]
+        if product_score(pick.get("name") or "") < 70 and not _SPECIFIC_MODEL.search(blob):
+            return d
+    if not pick or not pick.get("product_id"):
         return d
-    pick = inventory.pick_best_product(blob, rows) or rows[0]
-    if pick.get("product_id"):
-        d["interest_product_id"] = pick["product_id"]
-        d["interest_product_name"] = pick.get("name") or d.get("interest_product_name")
+    cur = (
+        ((d.get("items") or [{}])[0] or {}).get("name")
+        if d.get("items")
+        else None
+    ) or d.get("interest_product_name") or ""
+    # Не даунгрейдити іменовану модель до слабшої
+    if d.get("interest_product_id") and product_score(pick.get("name")) < product_score(cur):
+        return d
+    return apply_product_pick(d, pick)
+
+
+def repair_softshell_vs_named_model(draft: dict | None, history: list[dict] | None) -> dict:
+    """Якщо в чернетці Softshell, а клієнт писав WOLFHART — повернути іменовану модель."""
+    d = dict(draft or {})
+    cur_name = (
+        ((d.get("items") or [{}])[0] or {}).get("name")
+        if d.get("items")
+        else None
+    ) or d.get("interest_product_name") or ""
+    cur_score = product_score(cur_name)
+    best_pick = None
+    best_score = cur_score
+    for m in history or []:
+        if m.get("direction") != "in":
+            continue
+        body = (m.get("text") or "").strip()
+        if not body:
+            continue
+        pick = _resolve_named_from_text(body)
+        if not pick:
+            continue
+        sc = product_score(pick.get("name") or body)
+        if sc > best_score:
+            best_score = sc
+            best_pick = pick
+    if not best_pick:
+        return d
+    # Не чіпати, якщо клієнт сам назвав softshell і немає сильнішої моделі
+    inbound_blob = "\n".join(
+        (m.get("text") or "")
+        for m in (history or [])
+        if m.get("direction") == "in"
+    )
+    if (
+        _GENERIC_SOFTSHELL.search(cur_name)
+        and _GENERIC_SOFTSHELL.search(inbound_blob)
+        and not _SPECIFIC_MODEL.search(inbound_blob)
+    ):
+        return d
+    if best_score <= cur_score and not (
+        _GENERIC_SOFTSHELL.search(cur_name) and best_score >= 70
+    ):
+        return d
+    return apply_product_pick(d, best_pick, size=d.get("fit_size"))
+
+
+def _reconcile_size(draft: dict, history: list[dict] | None, inbound_text: str | None) -> dict:
+    d = dict(draft or {})
+    pref = inventory.extract_size_preference(inbound_text or "")
+    if not pref and history:
+        # Беремо лише найсвіжіший явний вибір; не чіпаємо, якщо вже customer
+        for m in reversed(history[-8:]):
+            if m.get("direction") != "in":
+                continue
+            pref = inventory.extract_size_preference(m.get("text") or "")
+            if pref:
+                break
+    if pref:
+        d["fit_size"] = pref
+        d["size_source"] = "customer"
+        return sync_item_sizes(d, pref)
+    if d.get("size_source") == "customer" and d.get("fit_size"):
+        return sync_item_sizes(d, d.get("fit_size"))
+    if d.get("fit_size"):
+        return sync_item_sizes(d, d.get("fit_size"))
+    items = d.get("items") or []
+    if items and isinstance(items[0], dict) and items[0].get("size"):
+        d["fit_size"] = inventory.normalize_size(str(items[0]["size"]))
+    return d
+
+
+def _reconcile_contacts(draft: dict, history: list[dict] | None, inbound_text: str | None) -> dict:
+    from . import assist
+
+    d = dict(draft or {})
+    blobs: list[str] = []
+    if inbound_text and assist.looks_like_order_details(inbound_text, history):
+        blobs.append(inbound_text)
+    if d.get("delivery_raw"):
+        blobs.append(str(d["delivery_raw"]))
+    if history:
+        for m in reversed(history[-10:]):
+            if m.get("direction") != "in":
+                continue
+            body = (m.get("text") or "").strip()
+            if body and assist.looks_like_order_details(body, history):
+                blobs.append(body)
+    for blob in blobs:
+        phone = assist.extract_phone(blob)
+        if phone:
+            d["phone"] = phone
+        name = assist.extract_recipient_name(blob)
+        if name and (assist.is_bad_recipient_name(d.get("name")) or not d.get("name")):
+            d["name"] = name
+        if not d.get("delivery_raw") and blob:
+            d["delivery_raw"] = blob[:500]
+        break  # найсвіжіший / явний блок
+    # Прибрати сміттєве ім'я навіть без нового блоку
+    if assist.is_bad_recipient_name(d.get("name")):
+        fixed = assist.extract_recipient_name(d.get("delivery_raw") or "")
+        if fixed:
+            d["name"] = fixed
+        else:
+            d.pop("name", None)
+    return d
+
+
+def reconcile_draft(
+    draft: dict | None,
+    history: list[dict] | None = None,
+    *,
+    inbound_text: str | None = None,
+) -> dict:
+    """Самовідновлення чернетки: товар → розмір → контакти → items.
+
+    Правила авторитету:
+    - товар: іменована модель з inbound (реклама) > поточна > bot «Бачу…» > категорія
+    - розмір: явна літера клієнта > fit_size > size в items
+    - контакти: валідний ПІБ/тел з delivery_raw / inbound; сміття викидаємо
+    """
+    history = history or []
+    d = dict(draft or {})
+
+    # 1) Товар з поточного inbound + усієї історії inbound
+    if inbound_text:
+        d = absorb_product_mention(d, inbound_text)
+    for m in history[-16:]:
+        if m.get("direction") == "in" and (m.get("text") or "").strip():
+            d = absorb_product_mention(d, m.get("text") or "")
+    d = repair_softshell_vs_named_model(d, history)
+    if not d.get("interest_product_id") and not d.get("items"):
+        d = recover_interest_from_history(history, d)
+
+    # 2) Розмір
+    d = _reconcile_size(d, history, inbound_text)
+
+    # 3) Контакти
+    d = _reconcile_contacts(d, history, inbound_text)
+
+    # 4) Items з interest
+    d = ensure_items_from_interest(d)
+    d = sync_item_sizes(d)
+
+    # Ціна з каталогу, якщо позиція є
+    items = d.get("items") or []
+    if items and isinstance(items[0], dict) and items[0].get("product_id"):
+        try:
+            prod = db.get_catalog_product(int(items[0]["product_id"])) or {}
+        except (TypeError, ValueError):
+            prod = {}
+        if prod.get("price"):
+            items[0]["price"] = prod["price"]
+        if prod.get("name"):
+            items[0]["name"] = prod["name"]
+            d["interest_product_name"] = prod["name"]
+            d["interest_product_id"] = items[0]["product_id"]
+        d["items"] = items
     return d
 
 
 def sync_draft_product(conv_id: int, history: list[dict] | None = None) -> dict:
-    """Оновити чернетку: recover interest → items з fit_size."""
+    """Оновити чернетку через reconcile і зберегти."""
     history = history if history is not None else db.list_messages(conv_id, limit=24)
     draft = db.get_draft(conv_id)
-    draft = recover_interest_from_history(history, draft)
-    # Також останній inbound клієнта
-    for m in reversed(history[-8:]):
+    inbound = None
+    for m in reversed(history[-6:]):
         if m.get("direction") == "in" and (m.get("text") or "").strip():
-            draft = absorb_product_mention(draft, m.get("text") or "")
+            inbound = m.get("text")
             break
-    draft = ensure_items_from_interest(draft)
+    draft = reconcile_draft(draft, history, inbound_text=inbound)
     return db.save_draft(conv_id, draft)
+
+
+def reconcile_and_save(
+    conv_id: int,
+    draft: dict | None = None,
+    history: list[dict] | None = None,
+    *,
+    inbound_text: str | None = None,
+) -> dict:
+    history = history if history is not None else db.list_messages(conv_id, limit=24)
+    base = draft if draft is not None else db.get_draft(conv_id)
+    healed = reconcile_draft(base, history, inbound_text=inbound_text)
+    return db.save_draft(conv_id, healed)
 
 
 def order_in_progress(draft: dict | None) -> bool:

@@ -37,10 +37,14 @@ _FIO = re.compile(
     r"(?:[ \t]+[А-ЯІЇЄҐA-Z][а-яіїєґa-z'’-]{1,30})?\b"
 )
 _FIO_STOP = re.compile(
-    r"^(допомож|підібр|напиш|хочу|замов|куртк|штан|худі|кофт|розмір|ваг|зріст|трафик|копия|copy)",
+    r"^(допомож|підібр|напиш|хочу|замов|куртк|штан|худі|кофт|розмір|ваг|зріст|"
+    r"трафик|трафік|копия|копія|copy|wolfhart|bravo|alpha|delta|змінити|так)",
     re.I,
 )
-_AD_TRAFFIC = re.compile(r"трафик|трафік|\bfb\b|копия|copy\b|\d{1,2}\.\d{2}\s+\d{1,2}\s*[-–]\s*\d{2}", re.I)
+_AD_TRAFFIC = re.compile(
+    r"трафик|трафік|\bfb\b|копия|копія|copy\b|\d{1,2}\.\d{2}\s+\d{1,2}\s*[-–]\s*\d{2}",
+    re.I,
+)
 
 # Точний таймер на чат + захист від подвійної відповіді
 _due_at: dict[int, float] = {}
@@ -69,16 +73,48 @@ def _recently_asked_delivery(history: list[dict] | None) -> bool:
     return False
 
 
+def extract_phone(text: str) -> str | None:
+    """UA-телефон з рядків повідомлення; ігнорує рекламні ярлики / зліплені дати."""
+    t = text or ""
+    if not t:
+        return None
+    # Цілий блок — реклама без окремого валідного рядка з тел.
+    lines = [ln.strip() for ln in t.splitlines() if ln.strip()] or [t.strip()]
+    for ln in lines:
+        if _AD_TRAFFIC.search(ln):
+            continue
+        m = _PHONE.search(ln)
+        if not m:
+            continue
+        raw = m.group(0)
+        digits = re.sub(r"\D", "", raw)
+        if digits.startswith("380") and len(digits) >= 12:
+            return digits[:12]
+        if digits.startswith("80") and len(digits) >= 11:
+            return "3" + digits[:11]
+        if digits.startswith("0") and len(digits) >= 10:
+            return "38" + digits[:10]
+        norm = shop.normalize_phone(ln)
+        if len(norm) == 12 and norm.startswith("380"):
+            return norm
+        if len(norm) == 10 and norm.startswith("0"):
+            return "38" + norm
+    # Фоллбек: увесь текст лише якщо це не реклама
+    if _AD_TRAFFIC.search(t):
+        return None
+    if not _PHONE.search(t):
+        return None
+    digits = shop.normalize_phone(t)
+    if len(digits) == 12 and digits.startswith("380"):
+        return digits
+    if len(digits) == 10 and digits.startswith("0"):
+        return "38" + digits
+    return None
+
+
 def _looks_like_phone(text: str) -> bool:
     """Справжній UA-телефон, не «зліплені» дати з рекламного ярлика 26.10 30-45."""
-    if _PHONE.search(text or ""):
-        return True
-    digits = shop.normalize_phone(text)
-    if len(digits) == 12 and digits.startswith("380"):
-        return True
-    if len(digits) == 10 and digits.startswith("0"):
-        return True
-    return False
+    return bool(extract_phone(text))
 
 
 def _looks_like_fio(text: str) -> bool:
@@ -89,6 +125,42 @@ def _looks_like_fio(text: str) -> bool:
     if any(_FIO_STOP.search(p) for p in parts):
         return False
     return True
+
+
+def is_bad_recipient_name(name: str | None) -> bool:
+    """Фейкові імена з рекламних ярликів / кнопок («Копия Допоможіть»)."""
+    n = (name or "").strip()
+    if not n or len(n) < 3:
+        return True
+    if _AD_TRAFFIC.search(n):
+        return True
+    parts = re.split(r"[\s\n]+", n)
+    if any(_FIO_STOP.search(p) for p in parts if p):
+        return True
+    # одне слово без прізвища — слабкий отримувач
+    if len([p for p in parts if p]) < 2:
+        return True
+    return False
+
+
+def extract_recipient_name(text: str) -> str | None:
+    """Найкращий ПІБ з повідомлення з контактами."""
+    t = text or ""
+    if _looks_like_fio(t):
+        m = _FIO.search(t)
+        if m and not is_bad_recipient_name(m.group(0)):
+            return re.sub(r"\s+", " ", m.group(0)).strip()[:120]
+    for ln in (ln.strip() for ln in t.splitlines() if ln.strip()):
+        if _PHONE.search(ln) or _NP.search(ln) or re.fullmatch(r"[\d\s+\-()]+", ln):
+            continue
+        if _AD_TRAFFIC.search(ln) or is_bad_recipient_name(ln):
+            continue
+        if _CITY.search(ln) and len(ln.split()) <= 3 and not _FIO.search(ln):
+            continue  # «м.Рівне» — не ПІБ
+        if len(ln.split()) >= 2 and len(ln) <= 80 and not re.search(r"https?://", ln):
+            if _looks_like_fio(ln) or (ln[0].isupper() and not _FIO_STOP.search(ln.split()[0])):
+                return ln[:120]
+    return None
 
 
 def looks_like_order_details(text: str, history: list[dict] | None = None) -> bool:
@@ -248,6 +320,8 @@ def should_assist_now(conv: dict, text: str, history: list[dict] | None = None) 
     Дані замовлення / заміри — одразу. Інше в human — після MANAGER_SILENT_SEC.
     Після ТТН / «замовлення прийняли» менеджера — не перехоплювати чат.
     """
+    from . import automation
+
     history = history if history is not None else db.list_messages(conv["id"], limit=30)
     text = (text or "").strip()
     atts_only = (not text) and bool(_last_in(history) and (_last_in(history) or {}).get("attachments"))
@@ -255,6 +329,12 @@ def should_assist_now(conv: dict, text: str, history: list[dict] | None = None) 
     # Менеджер уже закрив замовлення в Meta — лишаємось у human
     if shipment_owned_by_manager(conv["id"], history):
         return False
+
+    # Менеджер / продажі щойно писали після inbound — не перехоплювати
+    if automation.page_or_manager_replied_after_inbound(history):
+        last_op = _last_operator_out(history)
+        if last_op and automation.is_live_manager_echo(last_op.get("text") or ""):
+            return False
 
     # База: дані замовлення / заміри — завжди можна відповісти (і вночі теж)
     if text and looks_like_order_details(text, history):
@@ -271,7 +351,6 @@ def should_assist_now(conv: dict, text: str, history: list[dict] | None = None) 
         return False
     age = time.time() - int(last_in.get("created_at") or time.time())
     return age >= MANAGER_SILENT_SEC
-
 
 def takeover_to_bot(conv_id: int) -> dict:
     """Перемикає чат у режим бота після тиші менеджера."""
@@ -292,34 +371,22 @@ def try_order_details_reply(conv: dict, text: str, history: list[dict] | None = 
     if intent in ("size_help", "stock_ask", "greeting"):
         return None
 
-    # Відновити BRAVO/модель з історії + поточного тексту
-    draft = draft_ops.sync_draft_product(conv["id"], history)
-    draft = draft_ops.absorb_product_mention(draft, text or "")
+    # Єдине самовідновлення: товар / розмір / контакти
+    draft = db.get_draft(conv["id"])
+    draft["delivery_raw"] = (text or "")[:500]
+    phone = extract_phone(text or "")
+    if phone:
+        draft["phone"] = phone
+    extracted = extract_recipient_name(text or "")
+    if extracted:
+        draft["name"] = extracted
+    draft = draft_ops.reconcile_draft(draft, history, inbound_text=text)
     if draft.get("order_thanks_sent") or draft.get("ttn_notified"):
         return {
             "handled": True,
             "already": True,
             "say": "Дані вже прийняли раніше — не дублюй «дякуємо», коротко підтверди що все ок.",
         }
-    phone = shop.normalize_phone(text) if _looks_like_phone(text) else ""
-    if phone and len(phone) >= 10:
-        draft["phone"] = phone if phone.startswith("380") else phone
-    fio = _FIO.search(text or "") if _looks_like_fio(text or "") else None
-    if fio and not draft.get("name"):
-        draft["name"] = fio.group(0).strip()[:120]
-    # Ім'я одним рядком без прізвища-патерна (Одеса / Павло…)
-    if not draft.get("name"):
-        lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
-        for ln in lines:
-            if _PHONE.search(ln) or _NP.search(ln) or re.fullmatch(r"[\d\s+\-()]+", ln):
-                continue
-            if _AD_TRAFFIC.search(ln) or _FIO_STOP.search(ln):
-                continue
-            if len(ln.split()) >= 2 and len(ln) <= 80 and not re.search(r"https?://", ln):
-                draft["name"] = ln[:120]
-                break
-    draft["delivery_raw"] = (text or "")[:500]
-    draft = draft_ops.ensure_items_from_interest(draft)
 
     # Без товару в чернетці — не питай CAT_*, якщо в тексті/історії вже є модель
     if not (draft.get("items") or []):
@@ -367,7 +434,7 @@ def try_order_details_reply(conv: dict, text: str, history: list[dict] | None = 
         db.save_draft(conv["id"], draft)
         return {
             "handled": True,
-            "send": retail.order_recap(draft),
+            "send": retail.order_recap(draft, history),
             "kind": "order_confirm",
             "quick_replies": [
                 {"title": "Так ✅", "payload": "ORDER_CONFIRM_YES"},

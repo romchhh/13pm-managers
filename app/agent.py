@@ -114,6 +114,8 @@ async def _send_customer_message(
     if automation.should_skip_duplicate_cta(fresh["id"], probe):
         log.info("skip duplicate CTA conv=%s: %s", fresh["id"], (text or "")[:80])
         return {"ok": True, "skipped": True, "reason": "duplicate_cta"}
+    if automation.cta_kind(probe) == "size_ask":
+        automation.mark_size_asked(fresh["id"])
     body, btns, qr = messaging.enrich_reply(text, db.get_draft(conv["id"]))
     btns = messaging.normalize_buttons((btns or []) + list(buttons or []))[:3]
     qr = messaging.normalize_quick_replies((qr or []) + list(quick_replies or []))[:13]
@@ -584,13 +586,30 @@ def _lock_catalog_item(raw: dict) -> tuple[dict | None, str | None]:
 
 
 def _merge_draft(conv_id: int, patch: dict) -> dict:
+    from . import assist, draft_ops
+
     draft = db.get_draft(conv_id)
     for key, val in patch.items():
         if val is None or val == "":
             continue
         draft[key] = val
     if patch.get("phone"):
-        draft["phone"] = shop.normalize_phone(patch["phone"])
+        phone = assist.extract_phone(str(patch["phone"]))
+        if not phone:
+            digits = shop.normalize_phone(str(patch["phone"]))
+            if len(digits) == 12 and digits.startswith("380"):
+                phone = digits
+            elif len(digits) == 10 and digits.startswith("0"):
+                phone = "38" + digits
+        if phone:
+            draft["phone"] = phone
+        else:
+            draft.pop("phone", None)
+    if patch.get("name") and assist.is_bad_recipient_name(str(patch["name"])):
+        draft.pop("name", None)
+    # Не дати LLM зберегти items без sync розміру / сміттєвий ПІБ
+    history = db.list_messages(conv_id, limit=24)
+    draft = draft_ops.reconcile_draft(draft, history)
     return db.save_draft(conv_id, draft)
 
 
@@ -661,7 +680,12 @@ async def _live_price(product_id: int, fallback: int) -> int:
 
 
 async def _create_payment(conv_id: int, method: str = "full") -> dict:
-    draft = db.get_draft(conv_id)
+    from . import assist, draft_ops
+
+    history = db.list_messages(conv_id, limit=24)
+    draft = draft_ops.reconcile_and_save(conv_id, history=history)
+    if assist.is_bad_recipient_name(draft.get("name")):
+        return {"ok": False, "error": "У чернетці немає валідного ПІБ. Попросіть ПІБ ще раз."}
     items = draft.get("items") or []
     if not items or not draft.get("phone") or not draft.get("name"):
         return {"ok": False, "error": "У чернетці потрібні товари, ПІБ і телефон. Спочатку save_draft."}
@@ -671,7 +695,8 @@ async def _create_payment(conv_id: int, method: str = "full") -> dict:
         locked, err = _lock_catalog_item(it if isinstance(it, dict) else {})
         if err or not locked:
             return {"ok": False, "error": err or "У чернетці є товар не з каталогу"}
-        if not locked.get("size") and fit:
+        # Авторитетний розмір — завжди fit_size після reconcile
+        if fit:
             locked["size"] = fit
         if not locked.get("size"):
             return {
@@ -1277,16 +1302,26 @@ def _remember_fit(
     height_cm: int | None = None,
     weight_kg: int | None = None,
     alt: str | None = None,
+    source: str = "measured",
 ) -> dict:
+    from . import draft_ops
+
     draft = db.get_draft(conv_id)
+    # Явний вибір клієнта не перебиваємо замірами
     if size:
-        draft["fit_size"] = size
+        if source == "measured" and draft.get("size_source") == "customer" and draft.get("fit_size"):
+            size = draft.get("fit_size")
+        else:
+            draft["fit_size"] = inventory.normalize_size(size) or size
+            draft["size_source"] = source
     if alt:
         draft["fit_alt"] = alt
     if height_cm:
         draft["height_cm"] = int(height_cm)
     if weight_kg:
         draft["weight_kg"] = int(weight_kg)
+    draft = draft_ops.sync_item_sizes(draft)
+    draft = draft_ops.ensure_items_from_interest(draft)
     return db.save_draft(conv_id, draft)
 
 
@@ -1378,6 +1413,18 @@ def _needs_product_clarify(text: str, draft: dict, recent_user: list[str]) -> bo
     return False
 
 
+_CATEGORY_ONLY = re.compile(
+    r"^(?:так[,.]?\s*)?(?:беру\s+|замовляю\s+|хочу\s+)?"
+    r"(?:штани|куртк\w*|худі|кофт\w*|інше)\s*[!?.]*$",
+    re.I,
+)
+_MODEL_TOKEN = re.compile(
+    r"bravo|браво|alpha|альф\w*|delta|дельта|wolfhart|вольфхарт|\bwolf\b|"
+    r"зулу|zulu|charlie|softshell|софтшел",
+    re.I,
+)
+
+
 async def _try_product_from_context(
     conv: dict,
     inbound: str,
@@ -1392,6 +1439,11 @@ async def _try_product_from_context(
     from . import retail as _retail
     if _retail.classify_intent(inbound) == "compare":
         return None
+    # «Куртку» / CAT_* без назви моделі — не резолвити в Softshell поверх WOLFHART
+    if _CATEGORY_ONLY.match(inbound) or (
+        draft.get("interest_product_id") and not _MODEL_TOKEN.search(inbound)
+    ):
+        return None
     ctx = (context or inbound).strip()
     parsed_in = sizing.parse_measurements(inbound)
     # Заміри в цьому повідомленні — не спамити product_seen (навіть якщо в контексті WOLFHART)
@@ -1402,12 +1454,16 @@ async def _try_product_from_context(
     blob = ctx if _PRODUCT_MENTION.search(ctx) else inbound
     if not _PRODUCT_MENTION.search(blob):
         return None
-    found = inventory.resolve_products(blob, limit=5)
+    # Контекст з історії може містити «куртка» — для resolve беріть inbound, якщо там є модель
+    resolve_blob = inbound if _MODEL_TOKEN.search(inbound) else blob
+    if not _MODEL_TOKEN.search(resolve_blob) and _CATEGORY_ONLY.match(inbound):
+        return None
+    found = inventory.resolve_products(resolve_blob, limit=5)
     rows = found.get("products") or []
     if not rows:
         return None
     # Alpha ≠ Softshell-куртка / Alpha Softshell; беремо токен з повідомлення клієнта
-    top = inventory.pick_best_product(blob, rows) or rows[0]
+    top = inventory.pick_best_product(resolve_blob, rows) or rows[0]
     size = draft.get("fit_size")
     draft["interest_product_id"] = top.get("product_id")
     draft["interest_product_name"] = top.get("name")
@@ -1471,9 +1527,13 @@ async def _try_product_from_context(
             return {"handled": True}
 
     db.save_draft(conv["id"], draft)
-    # Сторінка/менеджер уже просили зріст — лише фіксуємо модель, без другого запиту
+    # Сторінка/менеджер/бот уже просили зріст — лише фіксуємо модель, без другого запиту
     from . import automation as _auto
     if not _auto.should_ask_measurements(conv["id"], draft):
+        # Модель зафіксували мовчки — чекаємо заміри, не спамимо
+        return {"handled": True}
+    # Менеджер уже в чаті після inbound — не перебиваємо
+    if _auto.page_or_manager_replied_after_inbound(db.list_messages(conv["id"], limit=16)):
         return {"handled": True}
     await _send_customer_message(
         conv,
@@ -1753,21 +1813,21 @@ async def _handle_payload_shortcuts(conv: dict, text: str, draft: dict, known_si
     if size_hit:
         size = inventory.normalize_size(size_hit.group(1))
         if size:
-            _remember_fit(conv["id"], size=size)
+            _remember_fit(conv["id"], size=size, source="customer")
             draft = db.get_draft(conv["id"])
             await _reply_size_availability(conv, size, draft)
             return {"handled": True}
 
     # Підтвердження замовлення
     if "ORDER_CONFIRM_YES" in up:
-        from . import automation, retail
-        draft_c = db.get_draft(conv["id"])
+        from . import automation, draft_ops, retail
+        hist = db.list_messages(conv["id"], limit=24)
+        draft_c = draft_ops.reconcile_and_save(conv["id"], history=hist)
         draft_c["order_confirmed"] = True
         db.save_draft(conv["id"], draft_c)
-        hist = db.list_messages(conv["id"], limit=12)
         if automation.recently_offered_pay(hist) or draft_c.get("meta_asked_pay"):
             return {"handled": True}
-        recap = retail.order_recap(draft_c)
+        recap = retail.order_recap(draft_c, hist)
         await _send_customer_message(
             conv,
             f"{recap}\n\n{style.PHRASES.get('pay_choose') or 'Оберіть спосіб оплати 👌'}",
@@ -1842,7 +1902,14 @@ async def _handle_payload_shortcuts(conv: dict, text: str, draft: dict, known_si
 async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | None = None) -> str | None:
     from . import assist, automation, humanize, retail
 
-    draft_early = db.get_draft(conv["id"])
+    # Менеджер уже відповів — повна тиша (навіть якщо mode ще bot через race)
+    if (db.get_conversation(conv["id"]) or {}).get("mode") == "human":
+        if automation.page_or_manager_replied_after_inbound(history):
+            return {"handled": True}
+    if automation.page_or_manager_replied_after_inbound(history):
+        return {"handled": True}
+
+    draft_early = automation.sync_ask_flags_from_history(conv["id"], history)
     # Підбір розміру / новий товар — не глушити шаблоном «вже відправлено»
     if automation.sale_in_progress(history, draft_early) and not draft_early.get("ttn"):
         if draft_early.get("ttn_notified") or draft_early.get("shipment_by_manager"):
@@ -1906,11 +1973,11 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
         await _send_customer_message(conv, ack)
         return {"handled": True}
 
-    # Спочатку зафіксувати модель з повідомлення (WOLFHART у ярлику реклами тощо)
+    # Самовідновлення чернетки на кожному inbound (товар / розмір / контакти)
     from . import draft_ops
-    draft_early = draft_ops.absorb_product_mention(draft_early, text or "")
-    if draft_early.get("interest_product_id"):
-        db.save_draft(conv["id"], draft_early)
+    draft_early = draft_ops.reconcile_and_save(
+        conv["id"], draft_early, history, inbound_text=text
+    )
 
     # Дані для відправки (ПІБ/телефон/місто/відділення) — база, і вночі теж.
     order_hit = assist.try_order_details_reply(conv, text, history)
@@ -2049,6 +2116,61 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
     if not fit_early.get("out_of_range"):
         known_size = known_size or draft_now.get("fit_size")
 
+    # Клієнт явно обрав літеру («Я думаю L») — перебиває XL зі зросту/ваги
+    size_pref = inventory.extract_size_preference(inbound_text)
+    if size_pref:
+        _remember_fit(conv["id"], size=size_pref, source="customer")
+        draft_now = draft_ops.reconcile_and_save(
+            conv["id"], history=history, inbound_text=inbound_text
+        )
+        items = draft_now.get("items") or []
+        if not items and draft_now.get("interest_product_id"):
+            prod = db.get_catalog_product(int(draft_now["interest_product_id"])) or {}
+            draft_now["items"] = [{
+                "product_id": draft_now["interest_product_id"],
+                "name": draft_now.get("interest_product_name") or prod.get("name"),
+                "price": prod.get("price"),
+                "quantity": 1,
+                "size": size_pref,
+            }]
+        elif items and isinstance(items[0], dict):
+            items[0]["size"] = size_pref
+            draft_now["items"] = items
+        draft_now["fit_size"] = size_pref
+        db.save_draft(conv["id"], draft_now)
+        known_size = size_pref
+        from . import assist as _assist_sz
+        has_contact = bool(
+            draft_now.get("phone")
+            and draft_now.get("name")
+            and not _assist_sz.is_bad_recipient_name(draft_now.get("name"))
+        )
+        has_delivery = bool(
+            draft_now.get("delivery_raw") or draft_now.get("city_ref") or draft_now.get("warehouse_ref")
+        )
+        if (draft_now.get("items") or []) and has_contact and has_delivery:
+            from . import retail as _retail_recap
+            await _send_customer_message(
+                conv,
+                _retail_recap.order_recap(draft_now, history),
+                quick_replies=[
+                    {"title": "Так ✅", "payload": "ORDER_CONFIRM_YES"},
+                    {"title": "Змінити", "payload": "ORDER_CONFIRM_EDIT"},
+                ],
+            )
+            return {"handled": True}
+        if draft_now.get("interest_product_id") or (draft_now.get("items") or []):
+            await _reply_size_availability(conv, size_pref, draft_now, allow_cross_sell=False)
+            return {"handled": True}
+        await _send_customer_message(
+            conv,
+            (style.PHRASES.get("size_already_known") or "Розмір {size} прийняв 👌 Яку модель оформлюємо?").format(
+                size=size_pref
+            ),
+            quick_replies=style.PRODUCT_QUICK,
+        )
+        return {"handled": True}
+
     product_hit = await _try_product_from_context(conv, inbound_text, draft_now, context=text)
     if product_hit:
         return product_hit
@@ -2090,9 +2212,9 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
                 or "Напишіть розмір (S–4XL) або зріст і вагу 👌",
             )
             return {"handled": True}
-        if not draft_now.get("fit_size"):
-            _remember_fit(conv["id"], size=sz)
-            draft_now = db.get_draft(conv["id"])
+        # Літера з «чи є L?» завжди оновлює fit_size (навіть якщо був XL зі замірів)
+        _remember_fit(conv["id"], size=sz, source="customer")
+        draft_now = db.get_draft(conv["id"])
         items = draft_now.get("items") or []
         if not items and draft_now.get("interest_product_id"):
             draft_now["items"] = [{
@@ -2126,7 +2248,12 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
         and not _SHOW_OPTIONS.search(inbound_text)
     ):
         items = draft_now.get("items") or []
-        has_contact = bool(draft_now.get("phone") and draft_now.get("name"))
+        from . import assist as _assist_yes
+        has_contact = bool(
+            draft_now.get("phone")
+            and draft_now.get("name")
+            and not _assist_yes.is_bad_recipient_name(draft_now.get("name"))
+        )
         has_delivery = bool(
             draft_now.get("delivery_raw") or draft_now.get("city_ref") or draft_now.get("warehouse_ref")
         )
@@ -2138,7 +2265,7 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
             if not draft_now.get("order_confirmed"):
                 await _send_customer_message(
                     conv,
-                    retail.order_recap(draft_now),
+                    retail.order_recap(draft_now, history),
                     quick_replies=[
                         {"title": "Так ✅", "payload": "ORDER_CONFIRM_YES"},
                         {"title": "Змінити", "payload": "ORDER_CONFIRM_EDIT"},
