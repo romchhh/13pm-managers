@@ -107,11 +107,37 @@ _USE_CASE_HINTS: dict[str, str] = {
     "кожн": "На щодень зручні штани Bravo/Alpha або softshell. Штани, куртка чи худі?",
 }
 
-_CROSS_SELL = (
-    (re.compile(r"куртк|softshell|wolf|bravo\s*soft", re.I), "штани", "До комплекту часто беруть штани — показати 2 варіанти під ваш розмір?"),
-    (re.compile(r"штан", re.I), "куртка", "До штанів зручно додати softshell куртку — показати варіанти?"),
-    (re.compile(r"худі|кофт", re.I), "куртка", "Худі добре сідає під softshell — цікавить куртка зверху?"),
-)
+def garment_kind(name: str) -> str | None:
+    """pants | jacket | hoodie. Штани Softshell — це штани, не куртка."""
+    n = (name or "").lower()
+    if re.search(r"штан", n):
+        return "pants"
+    if re.search(r"худі|кофт|hoodie", n):
+        return "hoodie"
+    if re.search(r"куртк|wolf", n) or ("softshell" in n and "штан" not in n):
+        return "jacket"
+    return None
+
+
+def complementary_offer(product_name: str) -> tuple[str, str] | None:
+    """Категорія добору + фраза. Ніколи не пропонуємо штани до штанів."""
+    kind = garment_kind(product_name)
+    if kind == "pants":
+        return (
+            "куртка",
+            "До штанів зручно додати softshell куртку — показати 2 варіанти під ваш розмір?",
+        )
+    if kind == "jacket":
+        return (
+            "штани",
+            "До комплекту часто беруть штани — показати 2 варіанти під ваш розмір?",
+        )
+    if kind == "hoodie":
+        return (
+            "куртка",
+            "Худі добре сідає під softshell — цікавить куртка зверху?",
+        )
+    return None
 
 _PRODUCTISH = re.compile(
     r"штани|куртк|худі|кофт|wolf|bravo|delta|alpha|charlie|зулу|softshell|"
@@ -360,10 +386,8 @@ def cross_sell_nudge(draft: dict | None) -> str | None:
     if len(items) != 1 or not isinstance(items[0], dict):
         return None
     name = items[0].get("name") or ""
-    for rx, _cat, phrase in _CROSS_SELL:
-        if rx.search(name):
-            return phrase
-    return None
+    offer = complementary_offer(name)
+    return offer[1] if offer else None
 
 
 def mark_cross_sell_offered(draft: dict) -> dict:
@@ -373,11 +397,8 @@ def mark_cross_sell_offered(draft: dict) -> dict:
 
 
 def complementary_query(product_name: str) -> str | None:
-    name = product_name or ""
-    for rx, cat, _ in _CROSS_SELL:
-        if rx.search(name):
-            return cat
-    return None
+    offer = complementary_offer(product_name)
+    return offer[0] if offer else None
 
 
 def next_action_buttons(draft: dict | None) -> dict[str, Any]:
@@ -484,9 +505,13 @@ def post_shipment_reply(text: str, draft: dict | None) -> dict | None:
 
 def should_followup(draft: dict | None) -> bool:
     """Follow-up лише коли вже був інтерес до замовлення, не на простому browse."""
-    stage = order_stage(draft)
+    d = draft or {}
+    # Розміру немає / поза рядом — не питати «чи актуально» знову
+    if d.get("out_of_range_notified") or d.get("stock_ok") is False:
+        return False
+    stage = order_stage(d)
     return stage in (STAGE_CONTACTS, STAGE_CONFIRM, STAGE_PAY, STAGE_STOCK) or bool(
-        (draft or {}).get("items") or (draft or {}).get("interest_product_id")
+        d.get("items") or d.get("interest_product_id")
     )
 
 

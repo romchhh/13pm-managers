@@ -330,8 +330,17 @@ def try_order_details_reply(conv: dict, text: str, history: list[dict] | None = 
 _WAITING_CTA = re.compile(
     r"бажаєте замовити|хочете замовити|можемо оформити|оформити відправк|"
     r"напишіть(?:\s+будь ласка)?\s+(?:піб|п\.?\s*і\.?\s*б|телефон|зріст)|"
+    r"(?:вкажіть|напишіть).{0,40}зріст|"
     r"актуально ще|сьогодні відправили|підбер(у|емо)|яку модель|"
-    r"штани,\s*куртку|що саме цікавить|що дивимось",
+    r"штани,\s*куртку|що саме цікавить|що дивимось|"
+    r"показати\s+(?:2\s+)?варіант|до комплекту",
+    re.I,
+)
+_NO_FOLLOWUP_OUT = re.compile(
+    r"актуально ще|я на зв|немає в наявності|немає підходящ|"
+    r"може бути малий|максимум\s*4\s*xl|з[ʼ']являться більші|"
+    r"передати менеджеру|чекаю ваш|"
+    r"зріст.{0,50}ваг|ваг.{0,50}зріст",
     re.I,
 )
 
@@ -375,9 +384,17 @@ def needs_client_followup(conv: dict, history: list[dict] | None = None) -> bool
         return False
     if draft.get("order_thanks_sent") and not draft.get("payment_url"):
         return False
-    # Не пінгувати одразу після ескалації / «менеджер звʼяжеться»
-    if "менеджер" in low and ("звʼяже" in low or "зв'яже" in low or "передав" in low):
+    if draft.get("out_of_range_notified") or draft.get("stock_ok") is False:
         return False
+    # Не пінгувати одразу після ескалації / «менеджер звʼяжеться» / «розміру немає»
+    if "менеджер" in low and ("звʼяже" in low or "зв'яже" in low or "передав" in low or "сповіст" in low):
+        return False
+    if _NO_FOLLOWUP_OUT.search(out_text):
+        return False
+    # Вже питали «актуально» у цьому чаті — не повторювати
+    for m in history[-8:]:
+        if m.get("direction") == "out" and "актуально" in (m.get("text") or "").lower():
+            return False
     # Вже є чіткий CTA / питання («Бажаєте замовити?») — другий пінг не потрібен
     if _WAITING_CTA.search(out_text) or out_text.rstrip().endswith("?"):
         return False

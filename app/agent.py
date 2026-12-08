@@ -1326,6 +1326,11 @@ _POLITE_CLOSE = re.compile(
     r"не\s+треба|не\s+потрібн|ні,\s*дякую|ні\s+дякую",
     re.I,
 )
+_SHOW_OPTIONS = re.compile(
+    r"^(?:так|да|ок|ok)?\s*[,.]?\s*покаж\w*\s*[!?.]*$"
+    r"|покаж\w*\s+(?:варіант|комплект|ще)",
+    re.I,
+)
 _MEASURE_ONLY = re.compile(
     r"^(?:зріст|ваг\w*|розмір)?\s*[:=]?\s*\d{2,3}(?:\s*[/,]\s*|\s+)\d{2,3}\s*(?:кг|см)?$"
     r"|^(?:ua|уа)?\s*\d{2}\s*$"
@@ -1539,9 +1544,8 @@ async def _reply_size_availability(
         db.save_draft(conv["id"], draft)
         # альтернативи в тій же категорії
         name = first.get("name") or ""
-        q = "куртка" if re.search(r"куртк|softshell|wolf", name, re.I) else (
-            "штани" if re.search(r"штан", name, re.I) else "худі" if re.search(r"худі|кофт", name, re.I) else ""
-        )
+        kind = retail.garment_kind(name)
+        q = {"pants": "штани", "jacket": "куртка", "hoodie": "худі"}.get(kind or "", "")
         alt_lines = ""
         if q:
             try:
@@ -1561,6 +1565,68 @@ async def _reply_size_availability(
         )
     else:
         await _send_customer_message(conv, style.PHRASES["size_unverified"].format(size=size))
+
+
+async def _send_complement_options(conv: dict, draft: dict) -> None:
+    """«Так покажіть» після крос-сейлу — список іншого типу, без оформлення поточної позиції."""
+    from . import retail
+
+    items = draft.get("items") or []
+    first = items[0] if items and isinstance(items[0], dict) else {}
+    name = first.get("name") or draft.get("interest_product_name") or ""
+    size = draft.get("fit_size") or first.get("size")
+    q = retail.complementary_query(name)
+    kind = retail.garment_kind(name)
+    if not q:
+        await _send_customer_message(
+            conv,
+            "Можу показати штани, куртку чи худі — що додати?",
+            quick_replies=style.PRODUCT_QUICK,
+        )
+        return
+    rows = inventory.complementary_products(name, size, limit=6)
+    filtered = []
+    for row in rows:
+        if row.get("product_id") and row.get("product_id") == first.get("product_id"):
+            continue
+        if kind and retail.garment_kind(row.get("name") or "") == kind:
+            continue
+        filtered.append(row)
+    if size and filtered:
+        try:
+            filtered = await inventory.verify_products_in_size(filtered, size, limit=2)
+        except Exception:
+            log.exception("complement stock")
+            filtered = filtered[:2]
+    else:
+        filtered = filtered[:2]
+    if not filtered:
+        await _send_customer_message(
+            conv,
+            f"Під розмір {size or 'ваш'} зараз немає окремого комплекту. "
+            "Можемо лишити поточну модель або глянути іншу категорію.",
+            quick_replies=style.PRODUCT_QUICK,
+        )
+        return
+    lines = "\n".join(f"• {r.get('name')} — {r.get('price')} грн" for r in filtered)
+    draft["shown_products"] = [
+        {
+            "product_id": r.get("product_id"),
+            "name": r.get("name"),
+            "price": r.get("price"),
+            "size": size,
+        }
+        for r in filtered
+    ]
+    draft["cross_sell_offered"] = True
+    db.save_draft(conv["id"], draft)
+    label = {"куртка": "куртки", "штани": "штани", "худі": "худі"}.get(q, q)
+    size_bit = f" (розмір {size})" if size else ""
+    await _send_customer_message(
+        conv,
+        f"До комплекту{size_bit} є {label}:\n{lines}\n"
+        "Напишіть назву, якщо додаємо, або «ні» — лишаємо як є.",
+    )
 
 
 async def _handle_payload_shortcuts(conv: dict, text: str, draft: dict, known_size: str | None) -> dict | None:
@@ -1936,8 +2002,18 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
     if payload_hit:
         return payload_hit
 
+    # «Так покажіть» після крос-сейлу — не оформлення, а 2 варіанти іншого типу
+    if _SHOW_OPTIONS.search(inbound_text) and (
+        draft_now.get("cross_sell_offered") or draft_now.get("items")
+    ):
+        await _send_complement_options(conv, draft_now)
+        return {"handled": True}
+
     # «Так / беру / замовляю» після пропозиції — детерміновано ведемо далі
-    if re.search(r"^(так|да|ок|ok|беру|давай|замовляю|хочу|оформлюй)\b", (text or "").strip(), re.I):
+    if (
+        re.search(r"^(так|да|ок|ok|беру|давай|замовляю|хочу|оформлюй)\b", inbound_text, re.I)
+        and not _SHOW_OPTIONS.search(inbound_text)
+    ):
         items = draft_now.get("items") or []
         has_contact = bool(draft_now.get("phone") and draft_now.get("name"))
         has_delivery = bool(
