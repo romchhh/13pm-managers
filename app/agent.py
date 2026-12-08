@@ -88,6 +88,9 @@ async def _send_customer_message(
     from . import automation
 
     fresh = db.get_conversation(conv["id"]) or conv
+    if (fresh.get("mode") or "bot") != "bot":
+        log.info("skip send: mode=%s conv=%s", fresh.get("mode"), fresh["id"])
+        return {"ok": False, "skipped": True, "reason": "mode_human"}
     # Після debounce 5–10с — освіжити вікно 24h з реального inbound
     healed = db.refresh_last_user_message_at(fresh["id"])
     fresh = db.get_conversation(conv["id"]) or fresh
@@ -95,6 +98,10 @@ async def _send_customer_message(
     if meta.window_status(last_user_ts) == "closed":
         log.warning("skip send: window closed conv=%s", fresh["id"])
         return {"ok": False, "skipped": True, "reason": "window_closed"}
+    hist_guard = db.list_messages(fresh["id"], limit=16)
+    if automation.page_or_manager_replied_after_inbound(hist_guard):
+        log.info("skip send: page/manager already replied conv=%s", fresh["id"])
+        return {"ok": False, "skipped": True, "reason": "manager_replied"}
 
     text = guardrails.finalize_output(text or "")
     # Антидубль: Meta Ads / попередній бот уже питали зріст або оплату
@@ -1444,6 +1451,11 @@ async def _try_product_from_context(
             return {"handled": True}
 
     db.save_draft(conv["id"], draft)
+    # Сторінка/менеджер уже просили зріст — лише фіксуємо модель, без другого запиту
+    from . import automation as _auto
+    hist = db.list_messages(conv["id"], limit=10)
+    if _auto.recently_asked_measurements(hist) or draft.get("meta_asked_size"):
+        return {"handled": True}
     await _send_customer_message(
         conv,
         (style.PHRASES.get("product_seen") or "Бачу {name}{price}👌 Напишіть зріст і вагу — перевірю розмір і наявність.")

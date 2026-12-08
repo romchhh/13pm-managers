@@ -187,40 +187,59 @@ def sale_in_progress(history: list[dict] | None = None, draft: dict | None = Non
 
 
 def is_automated_page_echo(text: str) -> bool:
-    """Echo від Meta FAQ / greeting / commerce — це не оператор у ручному інбоксі."""
+    """Echo від Meta Ads / FAQ / commerce — не ручний менеджер.
+
+    Звичайне «напишіть зріст і вагу» без маркерів реклами = менеджер у Inbox.
+    Інакше бот не скасовував debounce і дублював відповідь.
+    """
     t = (text or "").strip()
     if not t:
         return False
-    # ТТН / відправка / «замовлення прийняли» від менеджера — не Meta-автоматика
     if is_shipment_message(t):
         return False
     from . import draft_ops
     if draft_ops.is_manager_order_lock(t):
         return False
     low = t.lower()
-    if _META_AUTO.search(low) or _ASKS_MEASURES.search(low):
+    # Лише явні шаблони Meta Ads / commerce — не будь-яке «напишіть зріст»
+    # (менеджер часто пише те саме; mid-echo бота вже відсікає attach_echo)
+    if _META_AUTO.search(low):
         return True
-    for key in (
-        "size_ask",
-        "size_ask_fast",
-        "size_ask_wait",
-        "size_help",
-        "size_ok",
-        "size_ok_product",
-        "size_missing",
-        "order_ready",
-        "order_ready_sized",
-        "pay_choose",
-        "attachment_clarify",
-    ):
-        phrase = (style.PHRASES.get(key) or "").strip().lower()
-        if phrase and phrase[:36] in low:
-            return True
     if "діє знижка" in low and "зріст" in low:
         return True
-    if "з радістю допоможу" in low and "зріст" in low:
+    if "новинка" in low and ("зріст" in low or "бренд" in low):
         return True
-    if "підкажу розмір" in low and "зріст" in low:
+    if "replied to an ad" in low or "этот чат создан facebook" in low:
+        return True
+    # Commerce / pay від Meta
+    if _ASKS_PAY.search(low) and ("замовлен" in low or "обирайте" in low or "оберіть" in low):
+        return True
+    return False
+
+
+def page_or_manager_replied_after_inbound(messages: list[dict], *, within_sec: int = 120) -> bool:
+    """Менеджер/сторінка вже відповіли після останнього inbound — бот мовчить."""
+    last_in_ts = 0
+    for m in reversed(messages):
+        if m.get("direction") == "in":
+            last_in_ts = int(m.get("created_at") or 0)
+            break
+    if not last_in_ts:
+        return False
+    now_ts = time.time()
+    for m in reversed(messages):
+        if m.get("direction") != "out":
+            continue
+        sender = m.get("sender") or ""
+        if sender not in ("page", "operator"):
+            continue
+        ts = int(m.get("created_at") or 0)
+        if ts < last_in_ts:
+            break
+        if now_ts - ts > within_sec and ts - last_in_ts > within_sec:
+            continue
+        body = m.get("text") or ""
+        # Meta Ads FAQ — теж «хтось уже відповів», бот не дублює
         return True
     return False
 

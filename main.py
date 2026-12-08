@@ -583,17 +583,19 @@ async def handle_echo(ev: dict) -> None:
             db.set_mode(conv["id"], "human")
             db.clear_needs_human(conv["id"])
             log.info("Echo менеджер lock → mode=human conv=%s (без shipment flags)", conv["id"])
-        # Авто-привітання / FAQ / commerce з реклами — лишаємо бота і запамʼятовуємо контекст.
+        # Авто Meta Ads — лишаємо mode=bot, але скасовуємо відкладену відповідь (антидубль).
         elif automation.is_automated_page_echo(text):
+            assist.cancel_timer(conv["id"])
+            debounce.cancel(conv["id"])
             if (db.get_conversation(conv["id"]) or {}).get("mode") != "bot":
                 db.set_mode(conv["id"], "bot")
             try:
                 automation.absorb_page_echo(conv["id"], text)
             except Exception:
                 log.exception("absorb page echo")
-            log.info("Echo авто-FAQ/icebreaker — mode=bot conv=%s", conv["id"])
+            log.info("Echo авто-FAQ — mode=bot, debounce cancelled conv=%s", conv["id"])
         else:
-            # Реальна відповідь з Meta Inbox — бот бачить і зупиняється
+            # Реальна відповідь менеджера з Meta Inbox — бот мовчить
             assist.cancel_timer(conv["id"])
             debounce.cancel(conv["id"])
             db.set_mode(conv["id"], "human")
@@ -616,12 +618,21 @@ async def refresh_profile(conv: dict) -> None:
 
 async def auto_reply(conv: dict, text: str, settings: dict) -> None:
     # Після затримки 5–10с — свіжий стан чату / вікно Meta
+    from app import automation
+
     db.refresh_last_user_message_at(conv["id"])
     conv = db.get_conversation(conv["id"]) or conv
+    if (conv.get("mode") or "bot") != "bot":
+        log.info("auto_reply skip: mode=%s conv=%s", conv.get("mode"), conv.get("id"))
+        return
     if meta.window_status(conv.get("last_user_message_at")) == "closed":
         log.info("auto_reply skip: window closed conv=%s", conv.get("id"))
         return
     history = db.list_messages(conv["id"], limit=40)
+    # Менеджер / сторінка вже відповіли після inbound — не дублюємо
+    if automation.page_or_manager_replied_after_inbound(history):
+        log.info("auto_reply skip: page/manager already replied conv=%s", conv.get("id"))
+        return
     reply = None
     if settings.get("ai_manager_enabled", True) and cfg.openai_api_key:
         try:
