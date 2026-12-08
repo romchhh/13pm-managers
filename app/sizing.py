@@ -65,7 +65,11 @@ def _clean(text: str) -> str:
     # «1,76» / «1, 76» → метри; «185, 80» лишаємо як пару чисел
     text = re.sub(r"\b(1)\s*,\s*(\d{1,2})\b(?!\s*\d)", r"\1.\2", text, flags=re.I)
     text = re.sub(r"(?<=\d),(?=\d)", ".", text)  # 80,5 кг
-    return text.lower()
+    text = text.lower()
+    # «вес150» / «рост180» — ті самі поля, що вага/зріст
+    text = re.sub(r"\bвес(?=\d|\s|,|:)", "вага", text)
+    text = re.sub(r"(?<![а-яіїєґ])рост(?=\d|\s|,|:)", "зріст", text)
+    return text
 
 
 def parse_measurements(*texts: str) -> dict[str, Any]:
@@ -149,10 +153,26 @@ def parse_measurements(*texts: str) -> dict[str, Any]:
         except (TypeError, ValueError):
             ua = None
 
+    waist = None
+    wm = re.search(
+        r"(?:пояс|талі[яю]|обхват\s+пояс\w*)\s*[:=]?\s*(\d{2,3})",
+        folded,
+        re.I,
+    )
+    if wm:
+        try:
+            raw_w = int(wm.group(1))
+        except (TypeError, ValueError):
+            raw_w = 0
+        # Повний обхват. 4XL у сітці ~100–110 см; 120+ вже поза рядом.
+        if 60 <= raw_w <= 220:
+            waist = raw_w
+
     return {
         "height_cm": height,
         "weight_kg": weight,
         "ua_size": ua,
+        "waist_cm": waist,
         "complete": bool(height and weight) or bool(ua),
     }
 
@@ -285,16 +305,46 @@ def recommend(height_cm: int | None = None, weight_kg: int | None = None, ua_siz
     }
 
 
+def _out_of_range(reason: str, say: str) -> dict[str, Any]:
+    return {
+        "ok": True,
+        "size": None,
+        "alt": None,
+        "confidence": "high",
+        "reason": reason,
+        "out_of_range": True,
+        "needs_manager": True,
+        "say": say,
+    }
+
+
 def suggest_from_text(*texts: str) -> dict[str, Any]:
     parsed = parse_measurements(*texts)
-    if not parsed["complete"]:
+    waist = parsed.get("waist_cm")
+    too_wide = bool(waist and waist >= 120)
+    if not parsed["complete"] and not too_wide:
         return {
             "ok": False,
             "parsed": parsed,
             "say": "Напишіть, будь ласка, зріст і вагу — підберу розмір 👌",
         }
+    if not parsed["complete"] and too_wide:
+        result = _out_of_range(
+            f"пояс {waist} см — більше за максимальний 4XL",
+            "Пояс 120 см і більше — це вже понад наш максимум 4XL. "
+            "Можу передати менеджеру, щоб сповістив, коли зʼявляться більші розміри.",
+        )
+        result["parsed"] = parsed
+        return result
     result = recommend(parsed["height_cm"], parsed["weight_kg"], parsed["ua_size"])
     result["parsed"] = parsed
+    if too_wide and result.get("size"):
+        result = _out_of_range(
+            f"пояс {waist} см — більше за максимальний 4XL",
+            "За обхватом пояса зараз максимум 4XL буде малий. "
+            "Можу передати менеджеру, щоб сповістив, коли зʼявляться більші розміри.",
+        )
+        result["parsed"] = parsed
     return result
 
 

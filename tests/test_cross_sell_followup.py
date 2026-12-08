@@ -12,6 +12,15 @@ def test_glued_weight_is_not_truncated():
     assert fit.get("size") is None
 
 
+def test_glued_height_weight_and_waist_not_size_s():
+    fit = sizing.suggest_from_text("Зріст180, вага150, пояс 170 см")
+    assert fit["parsed"]["height_cm"] == 180
+    assert fit["parsed"]["weight_kg"] == 150
+    assert fit["parsed"]["waist_cm"] == 170
+    assert fit.get("out_of_range") is True
+    assert fit.get("size") is None
+
+
 def test_spaced_weight_still_parses():
     fit = sizing.suggest_from_text("зріст 170 см вага 70 кг")
     assert fit["parsed"]["weight_kg"] == 70

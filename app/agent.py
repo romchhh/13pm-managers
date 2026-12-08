@@ -1925,7 +1925,9 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
         return {"handled": True}
 
     inbound_text = (text or "").strip()
-    recent_user = _recent_user_texts(history, text)
+    inbound_fit = sizing.suggest_from_text(inbound_text)
+    inbound_parsed = inbound_fit.get("parsed") or {}
+    recent_user = _recent_user_texts(history, inbound_text)
     # Підтягнути назву з попереднього inbound (текст + title share), якщо зараз лише «хочу замовити»
     if not _PRODUCT_MENTION.search(text or ""):
         for m in reversed(history[-8:]):
@@ -1941,13 +1943,49 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
                 prev = (m.get("text") or "").strip()
                 text = f"{text}\n{prev}".strip() if text else prev
                 break
-    parsed_now = sizing.parse_measurements(text)
-    fit_early = sizing.suggest_from_text(*recent_user)
+    # Свіжі заміри в цьому повідомленні важливіші за старий fit_size (наприклад S)
+    if inbound_parsed.get("height_cm") and inbound_parsed.get("weight_kg"):
+        parsed_now = inbound_parsed
+        fit_early = inbound_fit
+    else:
+        parsed_now = sizing.parse_measurements(inbound_text)
+        fit_early = sizing.suggest_from_text(*recent_user)
     draft_now = db.get_draft(conv["id"])
+    waist_now = inbound_parsed.get("waist_cm") or (fit_early.get("parsed") or {}).get("waist_cm")
+    if fit_early.get("out_of_range") and (
+        inbound_parsed.get("complete") or (waist_now or 0) >= 120
+    ):
+        draft_now.pop("fit_size", None)
+        draft_now.pop("fit_alt", None)
+        draft_now["stock_ok"] = False
+        already = bool(draft_now.get("out_of_range_notified"))
+        draft_now["out_of_range_notified"] = True
+        draft_now["out_of_range_reason"] = (fit_early.get("reason") or "")[:200]
+        if inbound_parsed.get("height_cm"):
+            draft_now["height_cm"] = inbound_parsed["height_cm"]
+        if inbound_parsed.get("weight_kg"):
+            draft_now["weight_kg"] = inbound_parsed["weight_kg"]
+        if waist_now:
+            draft_now["waist_cm"] = waist_now
+        db.save_draft(conv["id"], draft_now)
+        if already:
+            await _send_customer_message(
+                conv,
+                style.PHRASES.get("out_of_range_again")
+                or "Так, поки максимум 4XL. Можу ще підказати по моделях до 4XL 👌",
+            )
+            return {"handled": True}
+        await _escalate(
+            conv,
+            fit_early.get("reason") or "розмір поза рядом / потрібен менеджер",
+            fit_early.get("say") or style.PHRASES["size_too_big"],
+        )
+        return {"handled": True}
     known_size = (
-        (fit_early.get("size") if fit_early.get("ok") and not fit_early.get("out_of_range") else None)
-        or draft_now.get("fit_size")
+        fit_early.get("size") if fit_early.get("ok") and not fit_early.get("out_of_range") else None
     )
+    if not fit_early.get("out_of_range"):
+        known_size = known_size or draft_now.get("fit_size")
 
     product_hit = await _try_product_from_context(conv, inbound_text, draft_now, context=text)
     if product_hit:
