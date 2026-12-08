@@ -65,3 +65,27 @@ def test_icebreaker_nudge_once():
 def test_cta_kind_size():
     assert automation.cta_kind("Напишіть зріст і вагу — підберу") == "size_ask"
     assert automation.cta_kind("Підкажіть, чи актуально ще?") == "followup"
+
+
+def test_ad_traffic_not_order_details():
+    from app.assist import looks_like_order_details, try_order_details_reply
+
+    ad = (
+        'WOLFHART   "WOLFHART   "Трафик" 26.10 30-45 М  FB" '
+        "26.10 25-45 М — Копия\nДопоможіть підібрати розмір"
+    )
+    assert looks_like_order_details(ad) is False
+    assert looks_like_order_details("Хочу замовити вже зараз") is False
+    # справжні контакти — так
+    real = "Шевченко Іван Петрович\n+380991112233\nКиїв, відділення 12"
+    assert looks_like_order_details(real) is True
+
+
+def test_absorb_wolfhart_from_ad_label():
+    from app.draft_ops import absorb_product_mention
+
+    d = absorb_product_mention({}, 'WOLFHART "Трафик" 26.10 30-45 М FB')
+    assert d.get("interest_product_id")
+    assert "WOLFHART" in (d.get("interest_product_name") or "").upper() or "вольф" in (
+        d.get("interest_product_name") or ""
+    ).lower()

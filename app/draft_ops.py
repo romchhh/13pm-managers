@@ -67,11 +67,36 @@ def recover_interest_from_history(history: list[dict], draft: dict | None = None
     return d
 
 
+def absorb_product_mention(draft: dict | None, text: str) -> dict:
+    """Витягнути WOLFHART/BRAVO тощо з повідомлення клієнта (вкл. ярлик реклами)."""
+    d = dict(draft or {})
+    if d.get("interest_product_id") or d.get("items"):
+        return d
+    blob = (text or "").strip()
+    if not blob:
+        return d
+    # Ярлик «WOLFHART … Трафик …» — беремо перший токен моделі
+    found = inventory.resolve_products(blob, limit=5)
+    rows = found.get("products") or []
+    if not rows:
+        return d
+    pick = inventory.pick_best_product(blob, rows) or rows[0]
+    if pick.get("product_id"):
+        d["interest_product_id"] = pick["product_id"]
+        d["interest_product_name"] = pick.get("name") or d.get("interest_product_name")
+    return d
+
+
 def sync_draft_product(conv_id: int, history: list[dict] | None = None) -> dict:
     """Оновити чернетку: recover interest → items з fit_size."""
     history = history if history is not None else db.list_messages(conv_id, limit=24)
     draft = db.get_draft(conv_id)
     draft = recover_interest_from_history(history, draft)
+    # Також останній inbound клієнта
+    for m in reversed(history[-8:]):
+        if m.get("direction") == "in" and (m.get("text") or "").strip():
+            draft = absorb_product_mention(draft, m.get("text") or "")
+            break
     draft = ensure_items_from_interest(draft)
     return db.save_draft(conv_id, draft)
 

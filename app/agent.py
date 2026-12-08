@@ -1906,6 +1906,12 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
         await _send_customer_message(conv, ack)
         return {"handled": True}
 
+    # Спочатку зафіксувати модель з повідомлення (WOLFHART у ярлику реклами тощо)
+    from . import draft_ops
+    draft_early = draft_ops.absorb_product_mention(draft_early, text or "")
+    if draft_early.get("interest_product_id"):
+        db.save_draft(conv["id"], draft_early)
+
     # Дані для відправки (ПІБ/телефон/місто/відділення) — база, і вночі теж.
     order_hit = assist.try_order_details_reply(conv, text, history)
     if order_hit and order_hit.get("send"):

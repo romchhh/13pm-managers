@@ -31,10 +31,16 @@ _CITY = re.compile(
     re.I,
 )
 _NUMBERED = re.compile(r"(?:^|\n)\s*[1-4][.)]\s*\S", re.M)
+# Лише пробіл/таб між словами — не перенос (інакше «Копия\nДопоможіть» = «ПІБ»)
 _FIO = re.compile(
-    r"\b[А-ЯІЇЄҐA-Z][а-яіїєґa-z'’-]{1,30}\s+[А-ЯІЇЄҐA-Z][а-яіїєґa-z'’-]{1,30}"
-    r"(?:\s+[А-ЯІЇЄҐA-Z][а-яіїєґa-z'’-]{1,30})?\b"
+    r"\b[А-ЯІЇЄҐA-Z][а-яіїєґa-z'’-]{1,30}[ \t]+[А-ЯІЇЄҐA-Z][а-яіїєґa-z'’-]{1,30}"
+    r"(?:[ \t]+[А-ЯІЇЄҐA-Z][а-яіїєґa-z'’-]{1,30})?\b"
 )
+_FIO_STOP = re.compile(
+    r"^(допомож|підібр|напиш|хочу|замов|куртк|штан|худі|кофт|розмір|ваг|зріст|трафик|копия|copy)",
+    re.I,
+)
+_AD_TRAFFIC = re.compile(r"трафик|трафік|\bfb\b|копия|copy\b|\d{1,2}\.\d{2}\s+\d{1,2}\s*[-–]\s*\d{2}", re.I)
 
 # Точний таймер на чат + захист від подвійної відповіді
 _due_at: dict[int, float] = {}
@@ -63,16 +69,48 @@ def _recently_asked_delivery(history: list[dict] | None) -> bool:
     return False
 
 
+def _looks_like_phone(text: str) -> bool:
+    """Справжній UA-телефон, не «зліплені» дати з рекламного ярлика 26.10 30-45."""
+    if _PHONE.search(text or ""):
+        return True
+    digits = shop.normalize_phone(text)
+    if len(digits) == 12 and digits.startswith("380"):
+        return True
+    if len(digits) == 10 and digits.startswith("0"):
+        return True
+    return False
+
+
+def _looks_like_fio(text: str) -> bool:
+    m = _FIO.search(text or "")
+    if not m:
+        return False
+    parts = m.group(0).split()
+    if any(_FIO_STOP.search(p) for p in parts):
+        return False
+    return True
+
+
 def looks_like_order_details(text: str, history: list[dict] | None = None) -> bool:
     """Клієнт скинув дані для відправки: ПІБ / телефон / місто / відділення."""
     t = (text or "").strip()
     if not t or len(t) < 6:
         return False
-    phone = bool(_PHONE.search(t)) or len(shop.normalize_phone(t)) >= 10
+    # Рекламний ярлик / підбір розміру — це НЕ контакти
+    if _AD_TRAFFIC.search(t):
+        return False
+    low = t.lower()
+    if re.search(r"підібр\w*\s+розмір|як\s+підібрати\s+розмір|чи\s+є\s+мій\s+розмір", low):
+        return False
+    if re.search(r"хочу\s+замовити|зріст|ваг[ау]", low) and not _looks_like_phone(t):
+        # «Хочу замовити» / заміри без телефону — не оформлення
+        if not (_NP.search(t) and _looks_like_fio(t)):
+            return False
+    phone = _looks_like_phone(t)
     np_hit = bool(_NP.search(t))
     city_hit = bool(_CITY.search(t))
     numbered = len(_NUMBERED.findall(t)) >= 2
-    fio = bool(_FIO.search(t))
+    fio = _looks_like_fio(t)
     # Повний блок даних
     if phone and (np_hit or city_hit or numbered or fio):
         return True
@@ -81,9 +119,7 @@ def looks_like_order_details(text: str, history: list[dict] | None = None) -> bo
     if fio and phone and len(t) >= 20:
         return True
     # Відповідь лише відділенням після запиту менеджера/бота
-    if (np_hit or city_hit) and re.search(r"\d", t) and (
-        _recently_asked_delivery(history) or len(t) >= 20
-    ):
+    if (np_hit or city_hit) and re.search(r"\d", t) and _recently_asked_delivery(history):
         return True
     return False
 
@@ -249,20 +285,26 @@ def try_order_details_reply(conv: dict, text: str, history: list[dict] | None = 
     history = history if history is not None else db.list_messages(conv["id"], limit=20)
     if not looks_like_order_details(text, history):
         return None
-    from . import draft_ops
+    from . import draft_ops, retail
 
-    # Відновити BRAVO/модель з історії, якщо items зникли після Meta-шаблонів
+    # Підбір розміру / старт замовлення без контактів — не цей хендлер
+    intent = retail.classify_intent(text or "")
+    if intent in ("size_help", "stock_ask", "greeting"):
+        return None
+
+    # Відновити BRAVO/модель з історії + поточного тексту
     draft = draft_ops.sync_draft_product(conv["id"], history)
+    draft = draft_ops.absorb_product_mention(draft, text or "")
     if draft.get("order_thanks_sent") or draft.get("ttn_notified"):
         return {
             "handled": True,
             "already": True,
             "say": "Дані вже прийняли раніше — не дублюй «дякуємо», коротко підтверди що все ок.",
         }
-    phone = shop.normalize_phone(text)
-    if phone:
-        draft["phone"] = phone
-    fio = _FIO.search(text or "")
+    phone = shop.normalize_phone(text) if _looks_like_phone(text) else ""
+    if phone and len(phone) >= 10:
+        draft["phone"] = phone if phone.startswith("380") else phone
+    fio = _FIO.search(text or "") if _looks_like_fio(text or "") else None
     if fio and not draft.get("name"):
         draft["name"] = fio.group(0).strip()[:120]
     # Ім'я одним рядком без прізвища-патерна (Одеса / Павло…)
@@ -271,17 +313,27 @@ def try_order_details_reply(conv: dict, text: str, history: list[dict] | None = 
         for ln in lines:
             if _PHONE.search(ln) or _NP.search(ln) or re.fullmatch(r"[\d\s+\-()]+", ln):
                 continue
+            if _AD_TRAFFIC.search(ln) or _FIO_STOP.search(ln):
+                continue
             if len(ln.split()) >= 2 and len(ln) <= 80 and not re.search(r"https?://", ln):
                 draft["name"] = ln[:120]
                 break
     draft["delivery_raw"] = (text or "")[:500]
     draft = draft_ops.ensure_items_from_interest(draft)
 
-    # Без товару в чернетці — ще раз recover; лише тоді питай модель
+    # Без товару в чернетці — не питай CAT_*, якщо в тексті/історії вже є модель
     if not (draft.get("items") or []):
         db.save_draft(conv["id"], draft)
-        # якщо є interest без розміру — просимо лише підтвердити модель, не CAT_* з нуля
         if draft.get("interest_product_name"):
+            if not draft.get("fit_size"):
+                return {
+                    "handled": True,
+                    "send": (
+                        f"Бачу {draft['interest_product_name']}👌 "
+                        "Напишіть зріст і вагу — підберу розмір і оформлю."
+                    ),
+                    "kind": "order_need_size",
+                }
             return {
                 "handled": True,
                 "send": (
@@ -291,6 +343,9 @@ def try_order_details_reply(conv: dict, text: str, history: list[dict] | None = 
                 ),
                 "kind": "order_confirm_product",
             }
+        # Немає ні товару, ні явного телефону — краще не відповідати цим шаблоном
+        if not draft.get("phone"):
+            return None
         return {
             "handled": True,
             "send": style.PHRASES.get("order_need_product") or (

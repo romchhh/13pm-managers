@@ -70,13 +70,19 @@ def with_size_help(items: list[dict] | None) -> list[dict]:
 
 def normalize_quick_replies(items: list[dict] | None) -> list[dict]:
     out = []
+    seen: set[str] = set()
     for raw in with_size_help(items):
         title = raw.get("title")
         if not title:
             continue
+        payload = (raw.get("payload") or title)[:900]
+        key = payload or title
+        if key in seen:
+            continue
+        seen.add(key)
         out.append({
             "title": clip_title(title, "…"),
-            "payload": (raw.get("payload") or title)[:900],
+            "payload": payload,
         })
         if len(out) >= 13:
             break
@@ -183,9 +189,13 @@ def enrich_reply(text: str, draft: dict | None = None) -> tuple[str, list[dict],
             or len(set(re.findall(r"\b(XS|S|M|L|XL|XXL|2XL|3XL|4XL)\b", t, re.I))) >= 2
         ):
             quick.append({"title": SIZE_HELP_TITLE, "payload": SIZE_HELP_PAYLOAD})
-        elif re.search(r"штани,\s*куртк|що саме цікавить|що дивимось", t, re.I):
+        elif re.search(r"штани,\s*куртк|що саме цікавить|що дивимось|яку модель оформлюємо", t, re.I):
             from . import style as style_mod
-            quick.extend(style_mod.PRODUCT_QUICK)
+            # Не дублювати, якщо PRODUCT_QUICK уже передали ззовні
+            have = {str(q.get("payload") or "") for q in quick}
+            for q in style_mod.PRODUCT_QUICK:
+                if str(q.get("payload") or "") not in have:
+                    quick.append(q)
 
     return t, normalize_buttons(buttons)[:3], normalize_quick_replies(quick)
 
