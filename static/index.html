@@ -187,7 +187,20 @@ button { cursor: pointer; }
   font-weight: 700;
   line-height: 1;
 }
-.top-actions { display: flex; gap: 8px; }
+.top-actions { display: flex; gap: 8px; align-items: center; }
+.bot-power-btn {
+  display: inline-flex; align-items: center; gap: 8px;
+  border: 1px solid var(--line); background: var(--panel);
+  color: var(--text); border-radius: 999px; padding: 7px 12px;
+  font: inherit; font-size: 0.86rem; font-weight: 650; cursor: pointer;
+}
+.bot-power-btn:hover { border-color: var(--accent); }
+.bot-power-btn.on { background: rgba(18, 183, 106, 0.12); border-color: rgba(18, 183, 106, 0.35); color: #0f7a42; }
+.bot-power-btn.off { background: rgba(180, 35, 24, 0.08); border-color: rgba(180, 35, 24, 0.28); color: #b42318; }
+.bot-power-btn .dot {
+  width: 8px; height: 8px; border-radius: 50%; background: currentColor;
+  box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 18%, transparent);
+}
 #btnNotif.on { border-color: var(--accent); color: var(--accent); }
 
 /* live toasts */
@@ -1296,6 +1309,9 @@ textarea.field { min-height: 70px; resize: vertical; line-height: 1.45; }
         <a href="/connection" data-view="connection">Підключення</a>
       </nav>
       <div class="top-actions">
+        <button class="bot-power-btn off" id="btnBotPower" title="Увімкнути / вимкнути бота" type="button">
+          <span class="dot"></span><span id="btnBotPowerLabel">Бот…</span>
+        </button>
         <button class="icon-btn" id="btnNotif" title="Увімкнути сповіщення браузера">🔔</button>
         <button class="icon-btn" id="btnSettings" title="Налаштування автовідповідей">⚙</button>
         <button class="icon-btn" id="btnLogout" title="Вийти">⎋</button>
@@ -2334,6 +2350,39 @@ $('#viewConnection').addEventListener('submit', async e => {
   }
 });
 
+/* ---------- bot power ---------- */
+function setBotPowerUi(on) {
+  const btn = $('#btnBotPower');
+  const label = $('#btnBotPowerLabel');
+  if (!btn || !label) return;
+  btn.classList.toggle('on', !!on);
+  btn.classList.toggle('off', !on);
+  label.textContent = on ? 'Бот увімк' : 'Бот вимк';
+  btn.title = on
+    ? 'Бот відповідає. Натисніть, щоб вимкнути.'
+    : 'Бот вимкнений. Натисніть, щоб увімкнути.';
+}
+async function refreshBotPower() {
+  try {
+    const s = await api('/settings');
+    state.settings = s;
+    setBotPowerUi(!!s.auto_reply_enabled);
+  } catch (_) {}
+}
+$('#btnBotPower').addEventListener('click', async () => {
+  const btn = $('#btnBotPower');
+  btn.disabled = true;
+  try {
+    const r = await api('/bot-power', {method: 'POST', body: {}});
+    if (state.settings) state.settings.auto_reply_enabled = !!r.auto_reply_enabled;
+    setBotPowerUi(!!r.auto_reply_enabled);
+  } catch (err) {
+    if (err.message !== 'auth') alert('Не вдалось перемкнути бота: ' + err.message);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
 /* ---------- live updates ---------- */
 let reloadT;
 function connectSSE() {
@@ -2341,6 +2390,11 @@ function connectSSE() {
   const es = new EventSource('/api/stream');
   es.onmessage = ev => {
     const d = JSON.parse(ev.data);
+    if (d.type === 'bot_power') {
+      if (state.settings) state.settings.auto_reply_enabled = !!d.auto_reply_enabled;
+      setBotPowerUi(!!d.auto_reply_enabled);
+      return;
+    }
     if (d.type === 'message' && d.direction === 'in') notifyIncoming(d);
     if (d.type === 'handoff') notifyHandoff(d);
     clearTimeout(reloadT);
@@ -2754,7 +2808,9 @@ const textToRules = t => t.split('\n').map(l => l.trim()).filter(l => l.includes
 function renderSettings() {
   const s = state.settings, ch = s.channels[state.tab];
   $('#dlgBody').innerHTML = `
-    <label class="toggle"><input type="checkbox" id="sAuto" ${s.auto_reply_enabled ? 'checked' : ''}> Автовідповіді увімкнені (глобально)</label>
+    <label class="toggle"><input type="checkbox" id="sAuto" ${s.auto_reply_enabled ? 'checked' : ''}> Бот увімкнений</label>
+    <label class="toggle"><input type="checkbox" id="sNight" ${s.night_schedule_enabled !== false ? 'checked' : ''}> Нічний розклад (Київ): увімкнути о 23:00, вимкнути о 08:00</label>
+    <p class="hint" style="margin:0 0 8px;color:var(--muted-2);font-size:0.86rem;line-height:1.45">Ручне вмикання/вимикання працює одразу. Якщо нічний розклад увімкнено — о 23:00 бот знову увімкнеться, о 08:00 вимкнеться.</p>
     <label class="toggle"><input type="checkbox" id="sAi" ${s.ai_manager_enabled !== false ? 'checked' : ''}> AI-менеджер 13pm (каталог, оплата, ТТН)</label>
     <label class="l">Ім'я агента<input class="field" id="sName" value="${esc((s.agent || {}).name || 'Максим')}"></label>
     <label class="l">Модель<small>Порожньо — модель з .env.</small><input class="field" id="sModel" value="${esc((s.agent || {}).model || '')}" placeholder="gpt-4.1-mini"></label>
@@ -2784,6 +2840,7 @@ function collectTab() {
   ch.fallback_cooldown_min = Math.max(0, parseInt($('#sCool').value || '0', 10));
   ch.rules = textToRules($('#sRules').value);
   state.settings.auto_reply_enabled = $('#sAuto').checked;
+  state.settings.night_schedule_enabled = $('#sNight').checked;
   state.settings.ai_manager_enabled = $('#sAi').checked;
   state.settings.agent = {
     name: ($('#sName').value || 'Максим').trim(),
@@ -2810,7 +2867,11 @@ $('#dlgBody').addEventListener('click', e => {
 });
 $('#dlgSave').addEventListener('click', async () => {
   collectTab();
-  try { state.settings = await api('/settings', {method: 'PUT', body: state.settings}); $('#dlgOk').textContent = 'Збережено ✓'; }
+  try {
+    state.settings = await api('/settings', {method: 'PUT', body: state.settings});
+    setBotPowerUi(!!state.settings.auto_reply_enabled);
+    $('#dlgOk').textContent = 'Збережено ✓';
+  }
   catch (err) { $('#dlgOk').textContent = 'Помилка: ' + err.message; }
 });
 $('#dlgClose').addEventListener('click', () => $('#dlg').close());
@@ -2837,6 +2898,7 @@ async function start() {
   if (view === 'inbox') await refreshList();
   else api('/conversations').then(updateInboxBadge).catch(() => {});
   updateNotifBtn();
+  refreshBotPower().catch(() => {});
   connectSSE();
 }
 start();

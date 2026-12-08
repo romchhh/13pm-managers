@@ -207,15 +207,29 @@ async def lifespan(_: FastAPI):
             from app import assist as assist_mod
             await asyncio.sleep(assist_mod.ASSIST_POLL_SEC)
 
+    async def _bot_schedule_loop():
+        from app import bot_schedule
+
+        def _on_change(settings: dict) -> None:
+            hub.publish({
+                "type": "bot_power",
+                "auto_reply_enabled": bool(settings.get("auto_reply_enabled")),
+                "night_schedule_enabled": bool(settings.get("night_schedule_enabled", True)),
+            })
+
+        await bot_schedule.schedule_loop(on_change=_on_change)
+
     boot_task = asyncio.create_task(_bootstrap())
     sync_task = asyncio.create_task(_sync_loop())
     catalog_task = asyncio.create_task(_catalog_loop())
     assist_task = asyncio.create_task(_assist_loop())
+    bot_sched_task = asyncio.create_task(_bot_schedule_loop())
     yield
     boot_task.cancel()
     assist_task.cancel()
     sync_task.cancel()
     catalog_task.cancel()
+    bot_sched_task.cancel()
     await meta.close()
 
 
@@ -969,6 +983,7 @@ class AgentSettings(BaseModel):
 
 class SettingsBody(BaseModel):
     auto_reply_enabled: bool
+    night_schedule_enabled: bool = True
     ai_manager_enabled: bool = True
     channels: dict[str, ChannelSettings]
     agent: AgentSettings = AgentSettings()
@@ -1257,12 +1272,42 @@ async def get_settings(_: None = Depends(require_auth)):
 async def put_settings(body: SettingsBody, _: None = Depends(require_auth)):
     data = {
         "auto_reply_enabled": body.auto_reply_enabled,
+        "night_schedule_enabled": body.night_schedule_enabled,
         "ai_manager_enabled": body.ai_manager_enabled,
         "channels": {k: v.model_dump() for k, v in body.channels.items() if k in ("facebook", "instagram")},
         "agent": body.agent.model_dump(),
     }
     db.save_settings(data)
+    hub.publish({
+        "type": "bot_power",
+        "auto_reply_enabled": data["auto_reply_enabled"],
+        "night_schedule_enabled": data["night_schedule_enabled"],
+    })
     return db.get_settings()
+
+
+class BotPowerBody(BaseModel):
+    enabled: bool | None = None
+
+
+@app.post("/api/bot-power")
+async def toggle_bot_power(body: BotPowerBody | None = None, _: None = Depends(require_auth)):
+    """Швидке вмикання/вимикання бота з шапки адмінки."""
+    settings = db.get_settings()
+    if body is not None and body.enabled is not None:
+        settings["auto_reply_enabled"] = bool(body.enabled)
+    else:
+        settings["auto_reply_enabled"] = not bool(settings.get("auto_reply_enabled", True))
+    db.save_settings(settings)
+    hub.publish({
+        "type": "bot_power",
+        "auto_reply_enabled": bool(settings.get("auto_reply_enabled")),
+        "night_schedule_enabled": bool(settings.get("night_schedule_enabled", True)),
+    })
+    return {
+        "auto_reply_enabled": bool(settings.get("auto_reply_enabled")),
+        "night_schedule_enabled": bool(settings.get("night_schedule_enabled", True)),
+    }
 
 
 @app.get("/api/stream")

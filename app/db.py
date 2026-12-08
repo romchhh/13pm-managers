@@ -729,6 +729,7 @@ def get_settings() -> dict:
         try:
             saved = json.loads(row["value"])
             data["auto_reply_enabled"] = bool(saved.get("auto_reply_enabled", True))
+            data["night_schedule_enabled"] = bool(saved.get("night_schedule_enabled", True))
             data["ai_manager_enabled"] = bool(saved.get("ai_manager_enabled", True))
             saved_agent = saved.get("agent") if isinstance(saved.get("agent"), dict) else {}
             data["agent"].update({k: v for k, v in saved_agent.items() if k in data["agent"] and v is not None})

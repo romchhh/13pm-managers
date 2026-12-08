@@ -2,6 +2,8 @@
 
 DEFAULT_SETTINGS = {
     "auto_reply_enabled": True,
+    # Нічний розклад (Київ): увімкнути о 23:00, вимкнути о 08:00
+    "night_schedule_enabled": True,
     "ai_manager_enabled": True,
     "agent": {
         "name": "Максим",
