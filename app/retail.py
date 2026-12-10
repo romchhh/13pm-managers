@@ -65,7 +65,7 @@ _INTENTS = (
         re.I,
     )),
     ("faq_wholesale", re.compile(r"\bопт\b|гуртом|дропшип|співпрац|пошив", re.I)),
-    ("faq_discount", re.compile(r"знижк|акці|промокод|силов", re.I)),
+    ("faq_discount", re.compile(r"знижк|скидк|акці|промокод|силов|скок[оа]?\s*скид|скільки\s*зниж", re.I)),
 )
 
 _FAQ_SNIPPETS: dict[str, str] = {
@@ -83,15 +83,15 @@ _FAQ_SNIPPETS: dict[str, str] = {
     "faq_returns": (
         "Повернення/обмін протягом 14 днів, якщо річ не носили і збережено вигляд. "
         "Спочатку напишіть нам — погодимо відправлення. "
-        "Брак або пошкодження в дорозі — з фото передамо менеджеру 👌"
+        "Брак або пошкодження в дорозі — надішліть фото сюди, розберемо 👌"
     ),
     "faq_contacts": (
         "Телефон / Viber / Telegram: +380 63 944 20 61. "
-        "Менеджери: пн–пт 09:00–18:00. У директі відповідаємо і поза графіком по підбору й оформленню."
+        "Графік: пн–пт 09:00–18:00. У директі відповідаємо і поза графіком по підбору й оформленню."
     ),
     "faq_wholesale": (
-        "Опт, пошиття і співпрацю веде менеджер — +380 63 944 20 61. "
-        "Можу передати ваш запит у чергу, щоб передзвонили 👌"
+        "Опт, пошиття і співпраця — +380 63 944 20 61. "
+        "Напишіть коротко запит сюди або на цей номер — передзвонимо 👌"
     ),
     "faq_discount": (
         "Знижку на конкретну модель називаємо лише якщо вона є в картці (стара ціна). "
@@ -455,14 +455,14 @@ def next_action_buttons(draft: dict | None) -> dict[str, Any]:
 
 def greeting_reply(name: str = "Максим") -> str:
     return (
-        f"Вітаю 👋 Я {name}, менеджер 13pm. "
+        f"Вітаю 👋 Я {name}, 13pm. "
         "Підкажу модель, розмір і наявність — або одразу оформлю відправку. Що шукаєте?"
     )
 
 
 _TRACKING_ASK = re.compile(
     r"де\s+посилк|де\s+замовлен|статус|трек|ттн|накладн|коли\s+прийде|"
-    r"коли\s+буде|відстеж|tracking|де\s+моя",
+    r"коли\s+буде|коли\s+приблизно|скільки\s+йде|відстеж|tracking|де\s+моя",
     re.I,
 )
 _NEW_ORDER_AFTER = re.compile(
@@ -524,9 +524,13 @@ def post_shipment_reply(text: str, draft: dict | None) -> dict | None:
             "kind": kind,
         }
     if kind == "tracking":
+        eta = "Зазвичай Нова пошта 1–2 дні між містами."
         if ttn:
+            body = (style.PHRASES.get("shipped_tracking") or "ТТН: {ttn}").format(ttn=ttn)
+            if re.search(r"коли|скільки\s+йде|приблизно", text or "", re.I):
+                body = f"{eta}\n{body}"
             return {
-                "send": (style.PHRASES.get("shipped_tracking") or "ТТН: {ttn}").format(ttn=ttn),
+                "send": body,
                 "kind": kind,
                 "buttons": [{
                     "type": "web_url",
@@ -535,8 +539,13 @@ def post_shipment_reply(text: str, draft: dict | None) -> dict | None:
                 }],
             }
         return {
-            "send": style.PHRASES.get("shipped_tracking_no_ttn")
-            or "Посилка вже відправлена 📦 ТТН має бути в повідомленні вище.",
+            "send": (
+                f"{eta} "
+                + (
+                    style.PHRASES.get("shipped_tracking_no_ttn")
+                    or "Посилка вже відправлена 📦 ТТН має бути в повідомленні вище."
+                )
+            ),
             "kind": kind,
         }
     if kind == "new_order":

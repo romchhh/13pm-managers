@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 from typing import Any
@@ -585,10 +586,47 @@ async def add_order(draft: dict, *, order_id: str) -> dict:
     try:
         async with httpx.AsyncClient(timeout=30) as c:
             r = await c.post(cfg.lp_crm_api_url, data=form)
-            text = r.text[:500]
+            text = (r.text or "")[:800]
     except httpx.HTTPError as e:
         return {"ok": False, "error": str(e)}
-    ok = r.status_code < 400 and "error" not in text.lower()[:80]
+    # Порожня 200 — не успіх. JSON status=error / «дубль» розбираємо окремо.
+    if not (text or "").strip():
+        log.info("LP-CRM empty body status=%s", r.status_code)
+        return {"ok": False, "status": r.status_code, "error": "порожня відповідь CRM", "body": text}
+    data = None
+    try:
+        data = json.loads(text)
+    except Exception:
+        data = None
+    if isinstance(data, dict):
+        status = str(data.get("status") or "").lower()
+        msg = data.get("message")
+        if isinstance(msg, list):
+            msg_l = " ".join(str(x) for x in msg).lower()
+        else:
+            msg_l = str(msg or "").lower()
+        # Дубль телефону/замовлення = уже в CRM
+        if "дубл" in msg_l or "duplicate" in msg_l:
+            crm_id = data.get("order_id") or data.get("id") or data.get("crm_id")
+            return {
+                "ok": True,
+                "duplicate": True,
+                "status": r.status_code,
+                "crm_id": str(crm_id) if crm_id else None,
+                "body": text,
+            }
+        if status in ("error", "err", "fail", "failed") or data.get("error"):
+            log.info("LP-CRM: %s %s", r.status_code, text[:200])
+            return {"ok": False, "status": r.status_code, "error": msg or data.get("error") or text[:200], "body": text}
+        crm_id = data.get("order_id") or data.get("id") or data.get("crm_id")
+        return {
+            "ok": True,
+            "status": r.status_code,
+            "crm_id": str(crm_id) if crm_id else None,
+            "body": text,
+            "raw": data,
+        }
+    ok = r.status_code < 400 and "error" not in text.lower()[:120]
     if not ok:
         log.info("LP-CRM: %s %s", r.status_code, text[:200])
     return {"ok": ok, "status": r.status_code, "body": text}

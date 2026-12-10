@@ -42,6 +42,18 @@ _LATER = re.compile(
     r"напишу\s+пізніше|коли\s+буду\s+готов",
     re.I,
 )
+_WAITLIST = re.compile(
+    r"повідомт\w+|напиш\w+\s+коли\s+з|як\s+буде.{0,24}розмір|"
+    r"буду\s+чекат|чекатиму|як\s+з.?явит",
+    re.I,
+)
+
+
+_SOFT_ACK_BLOCK = re.compile(
+    r"розмір|наявн|цін|цена|скільки|сколько|фото|замов|підібр|є\s*\?|"
+    r"ваг[аи]|зріст|см\b|кг\b|хл|xl\b|\d{2,3}",
+    re.I,
+)
 
 
 def inbound_situation(text: str) -> str | None:
@@ -53,9 +65,18 @@ def inbound_situation(text: str) -> str | None:
         return "parcel_hold"
     if _PRICE_DECLINE.search(t):
         return "price_decline"
+    if _WAITLIST.search(t):
+        return "waitlist"
     if _LATER.search(t):
         return "later"
-    if is_soft_ack(t) or re.search(r"дякую|спасибі|спасибо", t, re.I) and len(t) < 60:
+    # «72 розмір є? дякую» — не soft_ack: є запит, дякую лише ввічливість
+    if is_soft_ack(t):
+        return "soft_ack"
+    if (
+        re.search(r"дякую|спасибі|спасибо", t, re.I)
+        and len(t) < 60
+        and not _SOFT_ACK_BLOCK.search(t)
+    ):
         return "soft_ack"
     return None
 
@@ -69,6 +90,10 @@ def parcel_hold_reply() -> str:
 
 def later_reply() -> str:
     return "Добре 👌 Пишіть, коли будете готові — підберемо і оформимо."
+
+
+def waitlist_reply() -> str:
+    return "Добре 👌 Як тільки зʼявиться ваш розмір — напишемо. Більше нічого зараз не потрібно."
 
 
 def price_decline_reply(draft: dict | None) -> str:
@@ -277,6 +302,9 @@ def llm_human_hints(draft: dict | None, history: list[dict]) -> str:
             "Згадуй його лише якщо клієнт зараз про товар або замовлення. Не питай зріст знову."
         )
     if (draft or {}).get("out_of_range_notified"):
-        lines.append("- Клієнт поза розмірним рядом — не пропонуй 4XL як «підійде», лише мʼяка допомога/менеджер.")
+        lines.append(
+            "- Клієнт поза розмірним рядом — не пропонуй 4XL як «підійде»; "
+            "скажи, що напишемо, коли зʼявиться більший. Не згадуй бота чи «менеджера» окремо."
+        )
     lines.append("- Не пиши «актуально ще?» і не повторюй ту саму фразу двічі підряд.")
     return "\n".join(lines)

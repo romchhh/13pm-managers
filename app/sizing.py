@@ -154,6 +154,29 @@ def parse_measurements(*texts: str) -> dict[str, Any]:
             ua = int(raw) if raw else None
         except (TypeError, ValueError):
             ua = None
+    # Коротке «52» / «54.» у чаті про розмір — без маркера теж UA
+    if ua is None and not (height and weight):
+        alone = re.fullmatch(r"\s*(4[4-9]|5[0-9]|6[0-6])\s*[!?.]*", (blob or "").strip())
+        if alone:
+            try:
+                ua = int(alone.group(1))
+            except (TypeError, ValueError):
+                ua = None
+
+    # EU / великий номер («72 розмір», «розмір 70») — поза рядом UA 44–66
+    oversized_ua = None
+    if ua is None:
+        big = re.search(
+            r"(?:розмір|р\.?\s*р\.?|роз)\s*[:=]?\s*(6[8-9]|7\d|8\d|9\d)"
+            r"|(?<!\d)(6[8-9]|7\d|8\d|9\d)\s*(?:мій\s+)?(?:розмір|р\.?\s*р\.?|роз)\b",
+            blob or "",
+            re.I,
+        )
+        if big:
+            try:
+                oversized_ua = int(next(g for g in big.groups() if g))
+            except (TypeError, ValueError, StopIteration):
+                oversized_ua = None
 
     waist = None
     wm = re.search(
@@ -176,6 +199,7 @@ def parse_measurements(*texts: str) -> dict[str, Any]:
         "weight_kg": weight,
         "ua_size": ua,
         "waist_cm": waist,
+        "oversized_ua": oversized_ua,
         "complete": bool(height and weight) or bool(ua),
     }
 
@@ -221,7 +245,8 @@ def recommend(height_cm: int | None = None, weight_kg: int | None = None, ua_siz
                 "out_of_range": True,
                 "say": (
                     "Зараз найбільший розмір у нас — 4XL (близько 60). "
-                    "Для вашого розміру він, швидше за все, буде малий. Можу передати менеджеру."
+                    "Для вашого розміру він, швидше за все, буде малий. "
+                    "Напишемо вам, коли зʼявляться більші розміри."
                 ),
                 "needs_manager": True,
             }
@@ -261,7 +286,7 @@ def recommend(height_cm: int | None = None, weight_kg: int | None = None, ua_siz
             "out_of_range": True,
             "say": (
                 "Зараз в наявності максимум 4XL. Для ваших параметрів він може бути малий. "
-                "Можу передати менеджеру, щоб сповістив, коли зʼявляться більші розміри."
+                "Напишемо вам, коли зʼявляться більші розміри."
             ),
             "needs_manager": True,
         }
@@ -285,7 +310,7 @@ def recommend(height_cm: int | None = None, weight_kg: int | None = None, ua_siz
             "out_of_range": True,
             "say": (
                 "За вашими параметрами зараз немає підходящого розміру в наявності. "
-                "Максимум у нас 4XL. Можу передати менеджеру."
+                "Максимум у нас 4XL. Напишемо, коли зʼявиться більший."
             ),
         }
 
@@ -325,6 +350,14 @@ def suggest_from_text(*texts: str) -> dict[str, Any]:
     parsed = parse_measurements(*texts)
     waist = parsed.get("waist_cm")
     too_wide = bool(waist and waist >= 120)
+    if parsed.get("oversized_ua"):
+        result = _out_of_range(
+            f"UA/EU {parsed['oversized_ua']} — поза рядом (макс ~60 / 4XL)",
+            "Зараз в наявності максимум 4XL. Для такого розміру він може бути малий. "
+            "Напишемо вам, коли зʼявляться більші розміри.",
+        )
+        result["parsed"] = parsed
+        return result
     if not parsed["complete"] and not too_wide:
         return {
             "ok": False,
@@ -335,7 +368,7 @@ def suggest_from_text(*texts: str) -> dict[str, Any]:
         result = _out_of_range(
             f"пояс {waist} см — більше за максимальний 4XL",
             "Пояс 120 см і більше — це вже понад наш максимум 4XL. "
-            "Можу передати менеджеру, щоб сповістив, коли зʼявляться більші розміри.",
+            "Напишемо вам, коли зʼявляться більші розміри.",
         )
         result["parsed"] = parsed
         return result
@@ -345,7 +378,7 @@ def suggest_from_text(*texts: str) -> dict[str, Any]:
         result = _out_of_range(
             f"пояс {waist} см — більше за максимальний 4XL",
             "За обхватом пояса зараз максимум 4XL буде малий. "
-            "Можу передати менеджеру, щоб сповістив, коли зʼявляться більші розміри.",
+            "Напишемо вам, коли зʼявляться більші розміри.",
         )
         result["parsed"] = parsed
     return result
@@ -357,4 +390,15 @@ def normalize_letter(raw: str | None) -> str | None:
     value = str(raw).strip().upper().replace("Х", "X").replace("х", "X")
     value = value.replace("XXL", "2XL").replace("XXXL", "3XL").replace("XXXXL", "4XL")
     value = value.replace("Л", "L").replace("М", "M").replace("С", "S")
-    return value if value in _SIZES or value in ("XS", "5XL", "6XL") else None
+    return value if value in _SIZES or value in ("XS", "5XL", "6XL", "7XL") else None
+
+
+def letter_out_of_range(size: str | None) -> bool:
+    """5XL+ — поза наявним рядом (макс 4XL)."""
+    if not size:
+        return False
+    s = normalize_letter(size)
+    if s in ("5XL", "6XL", "7XL"):
+        return True
+    raw = str(size).strip().upper().replace("Х", "X").replace("х", "X")
+    return bool(re.match(r"[5-9]X?L$|[5-9]ХЛ$", raw, re.I))

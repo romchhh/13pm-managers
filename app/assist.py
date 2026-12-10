@@ -70,6 +70,13 @@ def _recently_asked_delivery(history: list[dict] | None) -> bool:
             return True
         if "надішл" in body and ("дані" in body or "відділен" in body):
             return True
+        # Після помилки оплати: «уточніть місто і номер відділення»
+        if (
+            ("уточн" in body or "напиш" in body)
+            and ("місто" in body or "відділен" in body)
+            and ("пошт" in body or "оплат" in body or "оформлен" in body)
+        ):
+            return True
     return False
 
 
@@ -333,7 +340,7 @@ def should_assist_now(conv: dict, text: str, history: list[dict] | None = None) 
     # Менеджер уже в треді — «+», вибачення і відмова від ціни не перехоплюємо
     from . import humanize
     if automation.manager_has_last_word(history) and humanize.inbound_situation(text) in (
-        "soft_ack", "parcel_hold", "price_decline", "later",
+        "soft_ack", "parcel_hold", "price_decline", "later", "waitlist",
     ):
         return False
 
@@ -375,6 +382,17 @@ def try_order_details_reply(conv: dict, text: str, history: list[dict] | None = 
     # Єдине самовідновлення: товар / розмір / контакти
     draft = db.get_draft(conv["id"])
     draft["delivery_raw"] = (text or "")[:500]
+    # Нові дані доставки — скинути сміттєві ref, щоб оплата пересобрала НП
+    if len(str(draft.get("city_ref") or "")) < 8:
+        draft.pop("city_ref", None)
+        draft.pop("city_name", None)
+    if len(str(draft.get("warehouse_ref") or "")) < 8:
+        draft.pop("warehouse_ref", None)
+        draft.pop("warehouse_name", None)
+    # Якщо клієнт явно дав місто/відділення — оновити raw і дозволити resolve
+    if re.search(r"відділен|отделен|м\.?\s*[А-ЯІЇЄҐA-Z]", text or "", re.I):
+        draft.pop("city_ref", None)
+        draft.pop("warehouse_ref", None)
     phone = extract_phone(text or "")
     if phone:
         draft["phone"] = phone
@@ -426,11 +444,27 @@ def try_order_details_reply(conv: dict, text: str, history: list[dict] | None = 
     # Контакти є — спочатку підтвердження (Так/Змінити), потім оплата
     if not draft.get("payment_notified") and not draft.get("payment_status"):
         from . import automation, retail
-        # Meta commerce уже запропонувала оплату — не дублюємо recap+кнопки
-        if draft.get("meta_asked_pay") or automation.recently_offered_pay(history):
+        db.save_draft(conv["id"], draft)
+        # Уже підтвердили / Meta питала оплату / уточнили відділення після recap → одразу оплата
+        if (
+            draft.get("order_confirmed")
+            or draft.get("meta_asked_pay")
+            or automation.recently_offered_pay(history)
+        ):
             draft["order_confirmed"] = True
             db.save_draft(conv["id"], draft)
-            return {"handled": True, "already": True, "kind": "pay_already"}
+            return {
+                "handled": True,
+                "send": (
+                    "Дякуємо, дані по доставці прийняли ✅\n"
+                    + (style.PHRASES.get("pay_choose") or "Оберіть спосіб оплати 👌")
+                ),
+                "kind": "pay_already",
+                "buttons": [
+                    {"type": "postback", "title": "Онлайн оплата", "payload": "PAY_FULL"},
+                    {"type": "postback", "title": "Післяплата", "payload": "PAY_COD"},
+                ],
+            }
         draft["order_confirmed"] = False
         db.save_draft(conv["id"], draft)
         return {
@@ -462,7 +496,7 @@ _WAITING_CTA = re.compile(
 _NO_FOLLOWUP_OUT = re.compile(
     r"актуально ще|я на зв|немає в наявності|немає підходящ|"
     r"може бути малий|максимум\s*4\s*xl|з[ʼ']являться більші|"
-    r"передати менеджеру|чекаю ваш|"
+    r"передати менеджеру|напишемо вам|чекаю ваш|"
     r"зріст.{0,50}ваг|ваг.{0,50}зріст",
     re.I,
 )
@@ -509,7 +543,7 @@ def needs_client_followup(conv: dict, history: list[dict] | None = None) -> bool
         return False
     if draft.get("order_thanks_sent") and not draft.get("payment_url"):
         return False
-    if draft.get("out_of_range_notified") or draft.get("stock_ok") is False:
+    if draft.get("out_of_range_notified") or draft.get("stock_ok") is False or draft.get("pause_sales"):
         return False
     # Не пінгувати одразу після ескалації / «менеджер звʼяжеться» / «розміру немає»
     if "менеджер" in low and ("звʼяже" in low or "зв'яже" in low or "передав" in low or "сповіст" in low):

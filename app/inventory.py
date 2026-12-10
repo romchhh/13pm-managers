@@ -8,8 +8,8 @@ from . import db, shop
 
 _SIZE_RE = re.compile(
     r"(?:\b|розмір[у]?\s*)(?P<s>"
-    r"3xl|4xl|2xl|xxl|xl|xs|s|m|l"
-    r"|х{0,2}л|хл|ххл|с|м"
+    r"7xl|6xl|5xl|4xl|3xl|2xl|xxl|xl|xs|s|m|l"
+    r"|[5-7]хл|[5-7]хі|[2-4]?х{1,4}л|хл|ххл|с|м"
     r")\b",
     re.I,
 )
@@ -30,10 +30,17 @@ def normalize_size(size: str | None) -> str | None:
     for a, b in _CYR_TO_LAT.items():
         s = s.replace(a, b)
     s = s.upper().replace(" ", "")
+    # «7хі» / «7хи» — опечатка клієнта замість XL
+    s = (
+        s.replace("ХІ", "XL").replace("XІ", "XL").replace("XI", "XL")
+        .replace("ХИ", "XL").replace("XИ", "XL").replace("HI", "XL")
+    )
     mapping = {
         "ХL": "XL", "ХХL": "2XL", "ХХХL": "3XL", "ХХХХL": "4XL",
         "XL": "XL", "XXL": "2XL", "XXXL": "3XL", "XXXXL": "4XL",
         "2XL": "2XL", "3XL": "3XL", "4XL": "4XL",
+        "5XL": "5XL", "6XL": "6XL", "7XL": "7XL",
+        "5ХL": "5XL", "6ХL": "6XL", "7ХL": "7XL",
         "XS": "XS", "S": "S", "M": "M", "L": "L",
     }
     return mapping.get(s, s)
@@ -365,54 +372,89 @@ def detected_model_keys(text: str) -> list[str]:
     return found
 
 
+def _color_tokens(query: str) -> set[str]:
+    q = _fold_model_text(query or "")
+    found: set[str] = set()
+    mapping = (
+        (("oliv", "олив", "olive"), "olive"),
+        (("чорн", "black", "блэк"), "black"),
+        (("син", "blue", "темн"), "blue"),
+        (("сір", "сер", "gray", "grey"), "grey"),
+    )
+    for keys, token in mapping:
+        if any(k in q for k in keys):
+            found.add(token)
+    return found
+
+
+def _row_color_tokens(row: dict) -> set[str]:
+    blob = " ".join(
+        [
+            str(row.get("name") or ""),
+            " ".join(str(c) for c in (row.get("colors") or []) if c),
+        ]
+    )
+    return _color_tokens(blob)
+
+
 def pick_best_product(query: str, rows: list[dict] | None) -> dict | None:
     """Обрати товар під конкретну модель з запиту (Alpha ≠ Softshell-куртка / Alpha Softshell)."""
     if not rows:
         return None
     models = detected_model_keys(query)
-    if not models:
-        return rows[0]
+    want_colors = _color_tokens(query)
     q_soft = "softshell" in models or "alpha softshell" in models or "bravo softshell" in models
 
     def _name(row: dict) -> str:
         return _fold_model_text(row.get("name") or "")
 
-    for model in models:
+    def _color_score(row: dict) -> int:
+        if not want_colors:
+            return 0
+        have = _row_color_tokens(row)
+        return 10 if want_colors & have else -5
+
+    candidates: list[tuple[int, dict]] = []
+    if models:
+        for model in models:
+            for row in rows:
+                nm = _name(row)
+                hit = False
+                if model == "alpha":
+                    if "alpha" in nm and not ("softshell" in nm and not q_soft):
+                        hit = True
+                elif model == "alpha softshell":
+                    hit = "alpha" in nm and "softshell" in nm
+                elif model == "softshell":
+                    hit = "softshell" in nm and "курт" in nm
+                    if not hit:
+                        hit = "softshell" in nm and "alpha" not in nm
+                elif model == "bravo":
+                    hit = "bravo" in nm and "softshell" not in nm
+                elif model == "bravo softshell":
+                    hit = ("bravo" in nm and "softshell" in nm) or ("softshell" in nm and "курт" in nm)
+                elif model in ("wolfhart", "delta", "zulu", "charlie"):
+                    token = "wolf" if model == "wolfhart" else model
+                    hit = token in nm
+                if hit:
+                    candidates.append((20 + _color_score(row), row))
+        if not candidates:
+            for model in models:
+                token = "wolf" if model == "wolfhart" else model.split()[0]
+                for row in rows:
+                    if token in _name(row):
+                        # не тягнути softshell-штани, якщо клієнт не просив softshell
+                        if "softshell" in _name(row) and not q_soft and token in ("alpha", "bravo"):
+                            continue
+                        candidates.append((10 + _color_score(row), row))
+    else:
         for row in rows:
-            nm = _name(row)
-            if model == "alpha":
-                if "alpha" not in nm:
-                    continue
-                # звичайна Alpha, не утеплений Softshell
-                if "softshell" in nm and not q_soft:
-                    continue
-                return row
-            if model == "alpha softshell":
-                if "alpha" in nm and "softshell" in nm:
-                    return row
-            if model == "softshell":
-                # куртка Softshell, не штани Alpha Softshell
-                if "softshell" in nm and "курт" in nm:
-                    return row
-                if "softshell" in nm and "alpha" not in nm:
-                    return row
-            if model == "bravo":
-                if "bravo" in nm and "softshell" not in nm:
-                    return row
-            if model == "bravo softshell":
-                if ("bravo" in nm and "softshell" in nm) or ("softshell" in nm and "курт" in nm):
-                    return row
-            if model in ("wolfhart", "delta", "zulu", "charlie"):
-                token = "wolf" if model == "wolfhart" else model
-                if token in nm:
-                    return row
-    # фолбек: перший рядок, де є хоч один токен моделі з запиту
-    for model in models:
-        token = "wolf" if model == "wolfhart" else model.split()[0]
-        for row in rows:
-            if token in _name(row):
-                return row
-    return rows[0]
+            candidates.append((_color_score(row), row))
+
+    if not candidates:
+        return rows[0]
+    candidates.sort(key=lambda x: x[0], reverse=True)
+    return candidates[0][1]
 
 
 def resolve_products(query: str, limit: int = 6) -> dict:

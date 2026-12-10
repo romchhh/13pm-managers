@@ -50,6 +50,38 @@ def product_score(text: str | None) -> int:
     return best
 
 
+def _repair_stale_product_id(draft: dict) -> dict:
+    """Якщо в назві WOLFHART, а id веде на інший SKU — виправити id по назві."""
+    d = dict(draft or {})
+    interest = d.get("interest_product_name") or ""
+    items = d.get("items") or []
+    item_name = ""
+    pid = d.get("interest_product_id")
+    if items and isinstance(items[0], dict):
+        item_name = items[0].get("name") or ""
+        pid = items[0].get("product_id") or pid
+    label = interest if product_score(interest) >= product_score(item_name) else item_name
+    if product_score(label) < 70:
+        return d
+    catalog_name = ""
+    if pid:
+        try:
+            catalog_name = (db.get_catalog_product(int(pid)) or {}).get("name") or ""
+        except (TypeError, ValueError):
+            catalog_name = ""
+    if product_score(label) <= product_score(catalog_name):
+        return d
+    pick = _resolve_named_from_text(label)
+    if not pick:
+        found = inventory.resolve_products(label, limit=5)
+        rows = found.get("products") or []
+        if rows:
+            pick = inventory.pick_best_product(label, rows) or rows[0]
+    if pick and product_score(pick.get("name") or "") >= 70:
+        return apply_product_pick(d, pick, size=d.get("fit_size"))
+    return d
+
+
 def ensure_items_from_interest(draft: dict) -> dict:
     """Якщо є interest + розмір, але немає items — підняти в позицію замовлення."""
     d = dict(draft or {})
@@ -64,15 +96,27 @@ def ensure_items_from_interest(draft: dict) -> dict:
     except (TypeError, ValueError):
         return d
     prod = db.get_catalog_product(pid_i) or {}
+    cat_name = prod.get("name") or ""
+    interest = d.get("interest_product_name") or ""
+    # Не затирати сильнішу назву інтересу слабким SKU з каталогу
+    if product_score(interest) > product_score(cat_name):
+        d = _repair_stale_product_id(d)
+        pid = d.get("interest_product_id") or pid
+        try:
+            pid_i = int(pid)
+        except (TypeError, ValueError):
+            return d
+        prod = db.get_catalog_product(pid_i) or {}
+        cat_name = prod.get("name") or interest
     d["items"] = [{
         "product_id": pid_i,
-        "name": prod.get("name") or d.get("interest_product_name"),
+        "name": cat_name or interest,
         "price": prod.get("price"),
         "quantity": 1,
         "size": size,
     }]
-    if prod.get("name"):
-        d["interest_product_name"] = prod.get("name")
+    if cat_name and product_score(cat_name) >= product_score(interest):
+        d["interest_product_name"] = cat_name
     return d
 
 
@@ -345,11 +389,13 @@ def reconcile_draft(
     # 3) Контакти
     d = _reconcile_contacts(d, history, inbound_text)
 
-    # 4) Items з interest
+    # 4) Items з interest + ремонт застарілого product_id
+    d = _repair_stale_product_id(d)
     d = ensure_items_from_interest(d)
     d = sync_item_sizes(d)
+    d = _repair_stale_product_id(d)
 
-    # Ціна з каталогу, якщо позиція є
+    # Ціна з каталогу, якщо позиція є (після ремонту id)
     items = d.get("items") or []
     if items and isinstance(items[0], dict) and items[0].get("product_id"):
         try:
