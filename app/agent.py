@@ -2118,6 +2118,9 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
         return {"handled": True}
 
     draft_early = automation.sync_ask_flags_from_history(conv["id"], history)
+    # Образа / «не пишіть» — повна тиша (уже відповіли один раз)
+    if draft_early.get("do_not_contact") or draft_early.get("hostile_muted"):
+        return {"handled": True}
     # Кнопки підтвердження / оплати — одразу, до інших гілок (інакше «Так» губиться)
     up_early = (text or "").upper()
     pay_text = bool(
@@ -2138,7 +2141,9 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
             pass
         else:
             sit = humanize.inbound_situation(text)
-            if sit in ("soft_ack", "later", "waitlist", "price_decline", "parcel_hold"):
+            if sit == "hostile":
+                pass  # обробить блок situation нижче
+            elif sit in ("soft_ack", "later", "waitlist", "price_decline", "parcel_hold"):
                 pass  # обробить блок situation нижче
             elif sit is None and not re.search(
                 r"менеджер|розмір|зріст|ваг|модель|інш|альтернатив|"
@@ -2235,6 +2240,22 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
     # Вибачення за посилку / «без знижки» / «+» — не продаємо розмір зі старої чернетки
     situation = humanize.inbound_situation(text)
     manager_last = automation.manager_has_last_word(history)
+    if situation == "hostile":
+        already = bool(draft_early.get("hostile_replied") or draft_early.get("do_not_contact"))
+        draft_early["pause_sales"] = True
+        draft_early["do_not_contact"] = True
+        draft_early["hostile_muted"] = True
+        draft_early["hostile_replied"] = True
+        db.save_draft(conv["id"], draft_early)
+        try:
+            from . import assist as _assist_hostile
+            _assist_hostile.mark_followup_blocked(conv["id"], "hostile")
+        except Exception:
+            pass
+        if already or manager_last:
+            return {"handled": True}
+        await _send_customer_message(conv, humanize.hostile_reply())
+        return {"handled": True}
     if situation == "parcel_hold":
         draft_early["pause_sales"] = True
         db.save_draft(conv["id"], draft_early)

@@ -47,6 +47,17 @@ _WAITLIST = re.compile(
     r"буду\s+чекат|чекатиму|як\s+з.?явит",
     re.I,
 )
+# Образи / «відчепіться» / чорний список — далі бот мовчить
+_HOSTILE = re.compile(
+    r"пошл[иі]\s+на\s+х|"
+    r"\b(на\s+хуй|нахуй|нахер|іди\s+на|иди\s+на)\b|"
+    r"\b(ху[йіє]|бляд|сук[ао]|пизд|ебан|ёбан|мудак|мудил|твар|тварь|дебіл|идиот)\b|"
+    r"чорн\w*\s+спис|черн\w*\s+спис|blacklist|"
+    r"блок(ує|уете|ируе)|заблок|"
+    r"не\s+пиш(іть|и)|відчеп|отстаньте|отвали|"
+    r"більше\s+не\s+(пиш|турб|дзвон)|enough|fuck\s+off|leave\s+me",
+    re.I,
+)
 
 
 _SOFT_ACK_BLOCK = re.compile(
@@ -61,6 +72,8 @@ def inbound_situation(text: str) -> str | None:
     t = (text or "").strip()
     if not t:
         return None
+    if _HOSTILE.search(t):
+        return "hostile"
     if _PARCEL_HOLD.search(t):
         return "parcel_hold"
     if _PRICE_DECLINE.search(t):
@@ -79,6 +92,11 @@ def inbound_situation(text: str) -> str | None:
     ):
         return "soft_ack"
     return None
+
+
+def hostile_reply() -> str:
+    """Одна коротка відповідь без товару — далі тиша."""
+    return "Зрозуміло. Більше не турбуватимемо."
 
 
 def parcel_hold_reply() -> str:

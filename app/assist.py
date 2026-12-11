@@ -543,7 +543,13 @@ def needs_client_followup(conv: dict, history: list[dict] | None = None) -> bool
         return False
     if draft.get("order_thanks_sent") and not draft.get("payment_url"):
         return False
-    if draft.get("out_of_range_notified") or draft.get("stock_ok") is False or draft.get("pause_sales"):
+    if (
+        draft.get("out_of_range_notified")
+        or draft.get("stock_ok") is False
+        or draft.get("pause_sales")
+        or draft.get("do_not_contact")
+        or draft.get("hostile_muted")
+    ):
         return False
     # Не пінгувати одразу після ескалації / «менеджер звʼяжеться» / «розміру немає»
     if "менеджер" in low and ("звʼяже" in low or "зв'яже" in low or "передав" in low or "сповіст" in low):
