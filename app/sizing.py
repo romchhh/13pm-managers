@@ -63,7 +63,13 @@ def _to_kg(raw: str | float | int | None) -> int | None:
 
 def _clean(text: str) -> str:
     text = text or ""
-    # «1,76» / «1, 76» → метри; «185, 80» лишаємо як пару чисел
+    # «164,.,78» / «164,78» / «164..78» → пара зріст/вага до того, як кома стане десятковою
+    text = re.sub(
+        r"(?<!\d)(1[5-9]\d|2[0-1]\d)\s*[,.\s/;|–\-]+\s*(\d{2,3})(?!\d)",
+        r"\1 \2",
+        text,
+    )
+    # «1,76» / «1, 76» → метри; «185 80» уже пара вище
     text = re.sub(r"\b(1)\s*,\s*(\d{1,2})\b(?!\s*\d)", r"\1.\2", text, flags=re.I)
     text = re.sub(r"(?<=\d),(?=\d)", ".", text)  # 80,5 кг
     text = text.lower()
@@ -71,6 +77,31 @@ def _clean(text: str) -> str:
     text = re.sub(r"\bвес(?=\d|\s|,|:)", "вага", text)
     text = re.sub(r"(?<![а-яіїєґ])рост(?=\d|\s|,|:)", "зріст", text)
     return text
+
+
+def next_size_up(size: str | None) -> str | None:
+    """Наступна літера в ряду S…4XL (для «L малий → більший»)."""
+    ns = (size or "").strip().upper().replace("Х", "X").replace("Л", "L")
+    if ns == "XXL":
+        ns = "2XL"
+    if ns not in _SIZE_INDEX:
+        return None
+    i = _SIZE_INDEX[ns]
+    if i + 1 >= len(_SIZES):
+        return None
+    return _SIZES[i + 1]
+
+
+def next_size_down(size: str | None) -> str | None:
+    ns = (size or "").strip().upper().replace("Х", "X").replace("Л", "L")
+    if ns == "XXL":
+        ns = "2XL"
+    if ns not in _SIZE_INDEX:
+        return None
+    i = _SIZE_INDEX[ns]
+    if i <= 0:
+        return None
+    return _SIZES[i - 1]
 
 
 def parse_measurements(*texts: str) -> dict[str, Any]:

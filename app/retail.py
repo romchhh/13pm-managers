@@ -81,9 +81,10 @@ _FAQ_SNIPPETS: dict[str, str] = {
         "Оберіть зручний спосіб, коли підтвердите замовлення 👌"
     ),
     "faq_returns": (
-        "Повернення/обмін протягом 14 днів, якщо річ не носили і збережено вигляд. "
-        "Спочатку напишіть нам — погодимо відправлення. "
-        "Брак або пошкодження в дорозі — надішліть фото сюди, розберемо 👌"
+        "Обмін/повернення — протягом 14 днів, якщо річ не носили і збережено вигляд. "
+        "Щоб оформити обмін: напишіть сюди прізвище і телефон з замовлення та який розмір потрібен. "
+        "Річ поки не відправляйте — спочатку погодимо і підкажемо далі 👌 "
+        "Брак або пошкодження в дорозі — надішліть фото сюди."
     ),
     "faq_contacts": (
         "Телефон / Viber / Telegram: +380 63 944 20 61. "
@@ -165,6 +166,115 @@ def classify_intent(text: str) -> str | None:
     for name, rx in _INTENTS:
         if rx.search(t):
             return name
+    return None
+
+
+# Обмін / не той розмір після отримання — не icebreaker «кидайте см і кг»
+_EXCHANGE_SIZE = re.compile(
+    r"(?<!\w)(?:обмін|обмен|оомен|обміня|обменя)\w*"
+    r"|оформит\w*\s+(?:обмін|обмен|оомен)"
+    r"|нужен\w*\s+(?:обмін|обмен|оомен)|потріб\w*\s+(?:обмін|обмен)"
+    r"|не\s+угадал\w*\s+с\s+размер"
+    r"|не\s+(?:вгадал|вгадали|підійш|підійде|підходить|сів|села)\w*.{0,24}размер"
+    r"|размер\w*.{0,24}не\s+(?:підій|угад|вгад|сів)"
+    r"|не\s+той\s+розмір|не\s+той\s+размер"
+    r"|прислав\w*.{0,40}размер|прислал\w*.{0,40}размер"
+    r"|ви\s+мені\s+присл|вы\s+мне\s+присл"
+    r"|потріб\w*\s+розмір\s+більш|нужен\s+размер\s+больш"
+    r"|розмір\s+більш\w*|размер\s+больш\w*"
+    r"|мал(?:ий|а|о|еньк)\w*\s+размер|размер\w*\s+мал"
+    r"|велик\w*\s+размер|размер\w*\s+велик",
+    re.I,
+)
+_EXCHANGE_HOWTO = re.compile(
+    r"как\s+(?:это\s+|именно\s+)?сделать|як\s+(?:це\s+|саме\s+)?зробити|"
+    r"что\s+(?:мне\s+|я\s+)?(?:долж\w*|делат)|що\s+(?:мені\s+)?(?:роб|потріб)|"
+    r"что\s+дальше|що\s+далі|как\s+(?:дальше|далее)|як\s+далі|"
+    r"как\s+(?:оформит\w*\s+)?(?:обмін|обмен)|як\s+(?:оформит\w*\s+)?обмін|"
+    r"что\s+я\s+должна\s+сделать|що\s+я\s+маю\s+зробити",
+    re.I,
+)
+# Латиниця + кирилиця (клієнти пишуть «М», «ХЛ»)
+_SIZE_LETTER = (
+    r"7XL|6XL|5XL|4XL|3XL|2XL|XXL|XL|XS|"
+    r"[SМмSs]|[MМм]|[LЛл]|[ХX]{1,4}[ЛLл]|[5-7][ХX]?[ЛLл]"
+)
+_EXCHANGE_TARGET = re.compile(
+    r"(?:обмін|обмен|оомен|обміня\w*|обменя\w*).{0,48}?"
+    r"(?:на\s+)?(?:розмір|размер)?\s*(?P<s>" + _SIZE_LETTER + r")\b"
+    r"|(?:на\s+(?:розмір|размер)\s+)(?P<s2>" + _SIZE_LETTER + r")\b",
+    re.I,
+)
+_POST_ORDER_OPENER = re.compile(
+    r"(?:заказывала|замовляла|заказывали|замовляли|замовляв|заказывал)\w*"
+    r".{0,40}(?:у\s+вас|у\s+вас|у\s+Вас|у\s+вас)"
+    r"|(?:заказывала|замовляла|заказывал|замовляв)\w*.{0,20}"
+    r"(?:костюм|куртк|штани|штан|худі|кофт|комплект)",
+    re.I,
+)
+_SIZE_TOO_SMALL = re.compile(
+    r"нужен\s+размер\s+больш|потріб\w*\s+розмір\s+більш|"
+    r"размер\s+больш|розмір\s+більш|мал(?:ий|а|о)\b|тісн|тесен",
+    re.I,
+)
+_SIZE_TOO_BIG = re.compile(
+    r"нужен\s+размер\s+менш|потріб\w*\s+розмір\s+менш|"
+    r"размер\s+менш|розмір\s+менш|велик\w*|вободн",
+    re.I,
+)
+_RECEIVED_LETTER = re.compile(
+    r"(?:размер|розмір)\s*[:=]?\s*(7XL|6XL|5XL|XS|S|M|L|XL|XXL|2XL|3XL|4XL)\b"
+    r"|(?:прислав|прислал|отправлен|відправл)\w*.{0,30}\b(7XL|6XL|5XL|XS|S|M|L|XL|XXL|2XL|3XL|4XL)\b",
+    re.I,
+)
+
+
+def is_size_exchange(text: str) -> bool:
+    """Клієнт про обмін / не вгадали розмір / прислали L — потрібен більший."""
+    t = (text or "").strip()
+    if not t:
+        return False
+    return bool(_EXCHANGE_SIZE.search(t))
+
+
+def is_exchange_howto_ask(text: str) -> bool:
+    """«Как это сделать?» / «что я должна сделать?» під обмін."""
+    return bool(_EXCHANGE_HOWTO.search(text or ""))
+
+
+def is_post_order_opener(text: str) -> bool:
+    """«Заказывала у вас костюм» — не новий продаж і не icebreaker замірів."""
+    return bool(_POST_ORDER_OPENER.search(text or ""))
+
+
+def received_size_letter(text: str) -> str | None:
+    from . import inventory
+
+    m = _RECEIVED_LETTER.search(text or "")
+    if not m:
+        return None
+    raw = m.group(1) or m.group(2)
+    return inventory.normalize_size(raw)
+
+
+def exchange_target_size(text: str) -> str | None:
+    """Явний цільовий розмір: «обмен на размер М»."""
+    from . import inventory
+
+    m = _EXCHANGE_TARGET.search(text or "")
+    if not m:
+        return None
+    raw = m.group("s") or m.group("s2")
+    return inventory.normalize_size(raw)
+
+
+def exchange_size_direction(text: str) -> str | None:
+    """'up' | 'down' | None — куди зрушити від отриманого розміру."""
+    t = text or ""
+    if _SIZE_TOO_SMALL.search(t):
+        return "up"
+    if _SIZE_TOO_BIG.search(t):
+        return "down"
     return None
 
 

@@ -1487,6 +1487,182 @@ async def _nudge_waiting_measures(conv: dict) -> None:
     await _send_customer_message(conv, body, allow_duplicate_cta=True)
 
 
+def _exchange_howto_text(size: str | None) -> str:
+    if size:
+        return (
+            style.PHRASES.get("exchange_howto")
+            or "Зрозуміло, обмін на {size} 👌 Напишіть прізвище і телефон з замовлення — далі підкажемо тут."
+        ).format(size=size)
+    return (
+        style.PHRASES.get("exchange_howto_nosize")
+        or "Зрозуміло, зробимо обмін 👌 Напишіть потрібний розмір і прізвище/телефон з замовлення."
+    )
+
+
+async def _handle_size_exchange(conv: dict, text: str, draft: dict) -> dict | None:
+    """Обмін розміру: чіткі кроки, без sales-ПІБ і без LLM «внутрішніх правил»."""
+    from . import retail as _retail
+
+    t = (text or "").strip()
+    if not t:
+        return None
+    howto = _retail.is_exchange_howto_ask(t)
+    exchange = _retail.is_size_exchange(t) or bool(draft.get("exchange_pending"))
+    opener = _retail.is_post_order_opener(t)
+    if not exchange and not opener and not (howto and draft.get("exchange_pending")):
+        return None
+
+    # Чисті заміри / літера під уже відкритий обмін — size-path нижче
+    if draft.get("exchange_pending") and sizing.parse_measurements(t).get("complete"):
+        return None
+    if draft.get("exchange_pending") and inventory.extract_size_preference(t) and not howto:
+        return None
+
+    if opener and not exchange and not draft.get("exchange_pending") and not howto:
+        await _send_customer_message(
+            conv,
+            style.PHRASES.get("post_order_clarify")
+            or "Так, бачу 👌 Що саме потрібно по замовленню — обмін розміру, статус чи щось інше?",
+            allow_duplicate_cta=True,
+        )
+        return {"handled": True}
+
+    if not exchange and not (howto and draft.get("exchange_pending")):
+        return None
+
+    draft["exchange_pending"] = True
+    target = _retail.exchange_target_size(t)
+    received = _retail.received_size_letter(t)
+    direction = _retail.exchange_size_direction(t)
+
+    # «Прислали L, потрібен більший» → XL, потім howto після підтвердження
+    if not target and received and direction == "up":
+        target = sizing.next_size_up(received)
+        if target:
+            draft["fit_size"] = target
+            draft["size_source"] = "exchange_bump"
+            draft["exchange_from_size"] = received
+            draft["meta_asked_size"] = True
+            draft["exchange_asked"] = True
+            db.save_draft(conv["id"], draft)
+            body = (
+                style.PHRASES.get("exchange_bump_ask")
+                or "Зрозуміло, {from_size} малий 👌 Під обмін — {to_size}. Напишіть «так» або іншу літеру."
+            ).format(from_size=received, to_size=target)
+            await _send_customer_message(conv, body, allow_duplicate_cta=True)
+            return {"handled": True}
+    if not target and received and direction == "down":
+        target = sizing.next_size_down(received)
+        if target:
+            draft["fit_size"] = target
+            draft["size_source"] = "exchange_bump"
+            draft["exchange_from_size"] = received
+            draft["meta_asked_size"] = True
+            draft["exchange_asked"] = True
+            db.save_draft(conv["id"], draft)
+            body = (
+                style.PHRASES.get("exchange_bump_down")
+                or "Зрозуміло, {from_size} великий 👌 Під обмін — {to_size}. Напишіть «так» або іншу літеру."
+            ).format(from_size=received, to_size=target)
+            await _send_customer_message(conv, body, allow_duplicate_cta=True)
+            return {"handled": True}
+
+    # «Так» після bump / howto / «обмен на М» / розмір уже в чернетці після stock
+    confirm = bool(re.search(r"^(так|да|ок|ok|добре|хорошо|підтвердж\w*)\b", t, re.I))
+    if not target and (
+        howto
+        or confirm
+        or _retail.exchange_target_size(t)
+        or (exchange and draft.get("fit_size") and draft.get("stock_ok"))
+        or draft.get("exchange_escalated")
+    ):
+        target = target or draft.get("fit_size")
+
+    if target:
+        return await _finish_exchange_with_size(conv, target, draft)
+
+    # Уже пояснювали кроки — лише повторити, не sales і не handoff_off
+    if draft.get("exchange_escalated") or howto:
+        db.save_draft(conv["id"], draft)
+        await _send_customer_message(
+            conv,
+            _exchange_howto_text(draft.get("fit_size")),
+            allow_duplicate_cta=True,
+        )
+        return {"handled": True}
+
+    draft["exchange_asked"] = True
+    draft["meta_asked_size"] = True
+    db.save_draft(conv["id"], draft)
+    await _send_customer_message(
+        conv,
+        style.PHRASES.get("exchange_ask_size")
+        or "Зрозуміло, зробимо обмін 👌 Напишіть літеру розміру або зріст і вагу.",
+        allow_duplicate_cta=True,
+    )
+    return {"handled": True}
+
+
+async def _finish_exchange_with_size(conv: dict, size: str, draft: dict) -> dict:
+    """Фіксуємо розмір обміну і чітко кажемо клієнту, що зробити далі."""
+    draft = dict(draft or {})
+    size = inventory.normalize_size(size) or size
+    draft["fit_size"] = size
+    draft["exchange_pending"] = True
+    draft["meta_asked_size"] = True
+    items = draft.get("items") or []
+    if items and isinstance(items[0], dict):
+        items[0]["size"] = size
+        draft["items"] = items
+    body = _exchange_howto_text(size)
+    # Уже ескалювали — не слати «поза графіком», лише повторити кроки
+    if draft.get("exchange_escalated"):
+        db.save_draft(conv["id"], draft)
+        await _send_customer_message(conv, body, allow_duplicate_cta=True)
+        return {"handled": True}
+    draft["exchange_escalated"] = True
+    db.save_draft(conv["id"], draft)
+    await _escalate(
+        conv,
+        f"обмін розміру → {size}",
+        body,
+        keep_bot=True,
+    )
+    return {"handled": True}
+
+
+async def _handle_exchange_contacts(conv: dict, text: str, draft: dict) -> dict | None:
+    """Після howto клієнт кидає прізвище/телефон з замовлення — не оформлювати як нове замовлення."""
+    from . import assist as _assist
+
+    if not draft.get("exchange_pending"):
+        return None
+    if not _assist.looks_like_order_details(text) and not _assist.extract_phone(text or ""):
+        return None
+    phone = _assist.extract_phone(text or "")
+    name = _assist.extract_recipient_name(text or "")
+    if phone:
+        draft["phone"] = phone
+        draft["exchange_order_phone"] = phone
+    if name and not _assist.is_bad_recipient_name(name):
+        draft["name"] = name
+        draft["exchange_order_name"] = name
+    draft["exchange_contacts_received"] = True
+    size = draft.get("fit_size") or "ваш"
+    db.save_draft(conv["id"], draft)
+    body = (
+        style.PHRASES.get("exchange_contacts_ack")
+        or "Дякую, дані прийняли 👌 Обмін уже в роботі — відповімо тут."
+    ).format(size=size)
+    if not draft.get("exchange_escalated"):
+        draft["exchange_escalated"] = True
+        db.save_draft(conv["id"], draft)
+        await _escalate(conv, f"обмін розміру → {size} (є контакти)", body, keep_bot=True)
+    else:
+        await _send_customer_message(conv, body, allow_duplicate_cta=True)
+    return {"handled": True}
+
+
 _PRODUCT_MENTION = re.compile(
     r"браво|alpha|альф\w*|delta|дельт\w*|куртк|штани|штан|кофт|худі|hoodie|"
     r"wolfhart|вольфхарт|wolf|зулу|zulu|charlie|"
@@ -1575,6 +1751,13 @@ async def _try_product_from_context(
         return None
     inbound = (inbound or "").strip()
     from . import retail as _retail
+    # Обмін / «заказывала костюм» — не підтягувати модель з історії в sales-nudge замірів
+    if (
+        draft.get("exchange_pending")
+        or _retail.is_size_exchange(inbound)
+        or _retail.is_post_order_opener(inbound)
+    ):
+        return None
     if _retail.classify_intent(inbound) == "compare":
         return None
     # «Куртку» / CAT_* без назви моделі — не резолвити в Softshell поверх WOLFHART
@@ -2146,12 +2329,16 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
             elif sit in ("soft_ack", "later", "waitlist", "price_decline", "parcel_hold"):
                 pass  # обробить блок situation нижче
             elif sit is None and not re.search(
-                r"менеджер|розмір|зріст|ваг|модель|інш|альтернатив|"
-                r"цін|цена|фото|скільки|сколько|бушлат|куртк|штан",
+                r"менеджер|розмір|размер|зріст|рост|ваг|вес|модель|інш|альтернатив|"
+                r"обмін|обмен|поверну|присл|заказыва|замовля|"
+                r"цін|цена|фото|скільки|сколько|бушлат|куртк|штан|"
+                r"\b\d{2,3}\b",
                 text or "",
                 re.I,
             ):
                 return {"handled": True}
+            elif draft_early.get("exchange_pending"):
+                pass  # обмін/заміри під обмін — далі по гілках
     # Підбір розміру / новий товар — не глушити шаблоном «вже відправлено»
     if automation.sale_in_progress(history, draft_early) and not draft_early.get("ttn"):
         if draft_early.get("ttn_notified") or draft_early.get("shipment_by_manager"):
@@ -2435,8 +2622,17 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
             )
             return {"handled": True}
 
+    # Обмін: прізвище/телефон з замовлення — не оформлювати як нове замовлення з НП
+    draft_ex_early = db.get_draft(conv["id"])
+    if draft_ex_early.get("exchange_pending"):
+        ex_contacts = await _handle_exchange_contacts(conv, text, draft_ex_early)
+        if ex_contacts:
+            return ex_contacts
+
     # Дані для відправки (ПІБ/телефон/місто/відділення) — база, і вночі теж.
-    order_hit = assist.try_order_details_reply(conv, text, history)
+    order_hit = None if draft_ex_early.get("exchange_pending") else assist.try_order_details_reply(
+        conv, text, history
+    )
     if order_hit and order_hit.get("send"):
         await _send_customer_message(
             conv,
@@ -2579,6 +2775,12 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
         await _escalate(conv, reason)
         return {"handled": True}
 
+    # Обмін / «заказывала… розмір не той» — до product/nudge, інакше зациклить «Кидайте два числа»
+    draft_ex = db.get_draft(conv["id"])
+    exchange_hit = await _handle_size_exchange(conv, text, draft_ex)
+    if exchange_hit:
+        return exchange_hit
+
     inbound_text = (text or "").strip()
     inbound_fit = sizing.suggest_from_text(inbound_text)
     inbound_parsed = inbound_fit.get("parsed") or {}
@@ -2701,7 +2903,7 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
 
     # Клієнт явно обрав літеру («Я думаю L») — перебиває XL зі зросту/ваги
     size_pref = inventory.extract_size_preference(inbound_text)
-    if size_pref:
+    if size_pref and not retail.is_size_exchange(inbound_text):
         _remember_fit(conv["id"], size=size_pref, source="customer")
         draft_now = draft_ops.reconcile_and_save(
             conv["id"], history=history, inbound_text=inbound_text
@@ -2722,6 +2924,8 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
         draft_now["fit_size"] = size_pref
         db.save_draft(conv["id"], draft_now)
         known_size = size_pref
+        if draft_now.get("exchange_pending"):
+            return await _finish_exchange_with_size(conv, size_pref, draft_now)
         from . import assist as _assist_sz
         has_contact = bool(
             draft_now.get("phone")
@@ -3010,14 +3214,25 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
     if can_direct_size:
         parsed_fit = fit_early.get("parsed") or sizing.parse_measurements(*recent_user)
         draft_now = db.get_draft(conv["id"])
+        # «Прислали L, потрібен більший» → XL важливіший за сітку зі зросту/ваги
+        exchange_bump = (
+            draft_now.get("fit_size")
+            if draft_now.get("exchange_pending") and draft_now.get("size_source") == "exchange_bump"
+            else None
+        )
+        use_size = exchange_bump or fit_early.get("size")
         _remember_fit(
             conv["id"],
-            size=fit_early.get("size"),
+            size=use_size,
             height_cm=parsed_fit.get("height_cm"),
             weight_kg=parsed_fit.get("weight_kg"),
             alt=fit_early.get("alt"),
         )
         draft_now = db.get_draft(conv["id"])
+        if exchange_bump:
+            draft_now["size_source"] = "exchange_bump"
+            draft_now["fit_size"] = exchange_bump
+            db.save_draft(conv["id"], draft_now)
         # Якщо вже обрана модель (пост/interest) — піднімаємо в items з розміром
         if not (draft_now.get("items") or []) and draft_now.get("interest_product_id"):
             draft_now["items"] = [{
@@ -3025,7 +3240,7 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
                 "name": draft_now.get("interest_product_name"),
                 "price": None,
                 "quantity": 1,
-                "size": fit_early["size"],
+                "size": use_size,
             }]
             # ціна з каталогу
             prod = db.get_catalog_product(int(draft_now["interest_product_id"]))
@@ -3033,7 +3248,9 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
                 draft_now["items"][0]["name"] = prod.get("name") or draft_now["items"][0]["name"]
                 draft_now["items"][0]["price"] = prod.get("price")
             db.save_draft(conv["id"], draft_now)
-        await _reply_size_availability(conv, fit_early["size"], draft_now)
+        if draft_now.get("exchange_pending"):
+            return await _finish_exchange_with_size(conv, use_size, draft_now)
+        await _reply_size_availability(conv, use_size, draft_now)
         return {"handled": True}
     if not cfg.openai_api_key:
         return None

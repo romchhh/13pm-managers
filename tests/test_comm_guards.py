@@ -194,3 +194,32 @@ def test_no_second_size_ask_after_outbound():
     assert automation.recently_asked_measurements(hist) is True
     assert automation.page_or_manager_replied_after_inbound(hist) is True
     assert automation.is_live_manager_echo("🟩 Продажи штани ALPHA") is True
+
+
+def test_parse_messy_height_weight():
+    """«164,.,78» з чату — не має ламати парсер і зациклювати nudge."""
+    for raw in ("164,.,78", "164,78", "164..78", "164,.78"):
+        p = sizing.parse_measurements(raw)
+        assert p.get("height_cm") == 164, raw
+        assert p.get("weight_kg") == 78, raw
+        assert p.get("complete") is True, raw
+
+
+def test_size_exchange_detectors():
+    assert retail.is_post_order_opener("заказывала у вас костюм полностью")
+    assert retail.is_size_exchange("обмен,,мы не угадали с размером")
+    assert retail.is_size_exchange(
+        "Вы мне прислали костюм размер L..., нужен размер больше"
+    )
+    assert retail.received_size_letter(
+        "Вы мне прислали костюм размер L..., нужен размер больше"
+    ) == "L"
+    assert retail.exchange_size_direction("нужен размер больше") == "up"
+    assert sizing.next_size_up("L") == "XL"
+    # кирилиця М, опечатка «оомен», «как сделать»
+    assert retail.exchange_target_size("обмен на размер М") == "M"
+    assert retail.exchange_target_size(
+        "Мне нужно оформить обмен на размер М\nКак это сделать??"
+    ) == "M"
+    assert retail.is_size_exchange("костюм,,мне нужен оомен уже")
+    assert retail.is_exchange_howto_ask("Сейчас, что я должна сделать??")
