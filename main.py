@@ -954,6 +954,19 @@ async def change_mode(cid: int, body: ModeBody, _: None = Depends(require_auth))
     return api_conv(db.get_conversation(cid))
 
 
+@app.post("/api/conversations/{cid}/handled")
+async def mark_conversation_handled(cid: int, _: None = Depends(require_auth)):
+    """Червоний чат: менеджер уже відповів / розібрав — зняти needs_human."""
+    from app import assist
+
+    if not db.get_conversation(cid):
+        raise HTTPException(404, "Розмову не знайдено")
+    assist.cancel_timer(cid)
+    db.mark_handled(cid)
+    hub.publish({"type": "conversation", "conversation_id": cid, "handled": True})
+    return api_conv(db.get_conversation(cid))
+
+
 class Rule(BaseModel):
     keywords: list[str]
     reply: str

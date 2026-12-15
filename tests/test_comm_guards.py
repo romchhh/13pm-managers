@@ -197,12 +197,37 @@ def test_no_second_size_ask_after_outbound():
 
 
 def test_parse_messy_height_weight():
-    """«164,.,78» з чату — не має ламати парсер і зациклювати nudge."""
+    """«164,.,78» / «175вес 90» з чату — не має ламати парсер і зациклювати nudge."""
     for raw in ("164,.,78", "164,78", "164..78", "164,.78"):
         p = sizing.parse_measurements(raw)
         assert p.get("height_cm") == 164, raw
         assert p.get("weight_kg") == 78, raw
         assert p.get("complete") is True, raw
+    for raw in ("175вес 90", "175 вес 90", "175 вес90"):
+        p = sizing.parse_measurements(raw)
+        assert p.get("height_cm") == 175, raw
+        assert p.get("weight_kg") == 90, raw
+        assert p.get("complete") is True, raw
+    assert sizing.parse_measurements("Обхват талії 104").get("waist_cm") == 104
+
+
+def test_size_letter_potribna_and_order_decline():
+    from app.inventory import extract_size_preference
+    from app.humanize import inbound_situation
+
+    assert extract_size_preference("Потрібна s") == "S"
+    assert extract_size_preference("Потрібна S") == "S"
+    assert inbound_situation("Ні") == "order_decline"
+    assert retail.classify_intent("Можно попросить ФОТКУ ? СПАСИБО") == "photo_ask"
+
+
+def test_np_city_not_from_surname():
+    from app.agent import _np_city_query_from_raw, _NP_WH_NUM
+
+    raw = "Зінченко Максим Костянтинович, 0669992128, м. Херсон, відділення нової пошти 24"
+    assert _np_city_query_from_raw(raw, {"name": "Зінченко Максим Костянтинович"}) == "Херсон"
+    m = _NP_WH_NUM.search(raw)
+    assert m and "24" in m.groups()
 
 
 def test_size_exchange_detectors():

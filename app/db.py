@@ -269,7 +269,20 @@ def set_mode(conv_id: int, mode: str) -> None:
                 (conv_id,),
             )
         else:
-            c.execute("UPDATE conversations SET mode='human' WHERE id=?", (conv_id,))
+            # Перехід на людину = менеджер узяв чат; червону мітку знімаємо
+            c.execute(
+                "UPDATE conversations SET mode='human', needs_human=0, handoff_reason='' WHERE id=?",
+                (conv_id,),
+            )
+
+
+def mark_handled(conv_id: int) -> None:
+    """Менеджер уже відповів / розібрав — зняти needs_human, mode=human."""
+    with conn() as c:
+        c.execute(
+            "UPDATE conversations SET mode='human', needs_human=0, handoff_reason='' WHERE id=?",
+            (conv_id,),
+        )
 
 
 def mark_needs_human(conv_id: int, reason: str) -> None:

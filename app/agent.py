@@ -105,6 +105,9 @@ async def _send_customer_message(
         return {"ok": False, "skipped": True, "reason": "manager_replied"}
 
     text = guardrails.finalize_output(text or "")
+    if not (text or "").strip() and not buttons and not quick_replies:
+        log.info("skip send: empty body conv=%s", fresh["id"])
+        return {"ok": False, "skipped": True, "reason": "empty"}
     # Антидубль: Meta Ads / попередній бот уже питали зріст або оплату
     probe = text or ""
     if buttons:
@@ -694,43 +697,83 @@ async def _live_price(product_id: int, fallback: int) -> int:
     return fallback
 
 
+_NP_CITY_KNOWN = re.compile(
+    r"(?:м\.?\s*|місто\s+)?"
+    r"(київ|львів|одеса|дніпро|харків|запоріжжя|вінниця|полтава|"
+    r"чернігів|черкаси|суми|рівне|луцьк|тернопіль|івано[\-\s]?франківськ|"
+    r"ужгород|хмельницьк\w*|кривий\s+ріг|миколаїв|херсон|житомир|"
+    r"кропивницьк\w*|камянськ\w*|біла\s+церква|бровар\w*|ірпін\w*)",
+    re.I,
+)
+_NP_WH_NUM = re.compile(
+    r"(?:відділен\w*|отд\.?|№|пошт[аиу])\s*(?:нової\s+пошт\w*\s*)?[:=]?\s*№?\s*(\d{1,4})"
+    r"|нової\s+пошт\w*\s*(?:відділен\w*\s*)?№?\s*(\d{1,4})",
+    re.I,
+)
+
+
+def _np_city_query_from_raw(raw: str, draft: dict | None = None) -> str:
+    """Місто з delivery_raw — спочатку відомі міста, ніколи не брати ПІБ (Зінченко→Зінченкове)."""
+    raw = raw or ""
+    m = _NP_CITY_KNOWN.search(raw)
+    if m:
+        return m.group(1).strip()
+    # «м. Назва» / «місто Назва» — лише з префіксом, щоб не хапати прізвище
+    m2 = re.search(
+        r"(?:^|[\s,;])(?:м\.|місто)\s*([А-ЯІЇЄҐA-Z][а-яіїєґa-zʼ']{2,})",
+        raw,
+        re.I,
+    )
+    if m2:
+        cand = m2.group(1).strip()
+        name = ((draft or {}).get("name") or "").lower()
+        if cand.lower() not in name and not name.startswith(cand.lower()):
+            return cand
+    return ""
+
+
 async def _resolve_np_from_draft(draft: dict) -> dict:
     """Якщо city_ref/warehouse_ref порожні або сміття — підтягнути з delivery_raw через НП."""
     city_ref = (draft.get("city_ref") or "").strip()
     wh_ref = (draft.get("warehouse_ref") or "").strip()
     raw = (draft.get("delivery_raw") or "").strip()
-    # Сміттєві плейсхолдери з тестів / кривого парсингу
+    city_name = (draft.get("city_name") or "").strip()
+    # Сміттєві плейсхолдери / хибне місто з прізвища (с. Зінченкове…)
     if len(city_ref) < 8:
         city_ref = ""
     if len(wh_ref) < 8:
         wh_ref = ""
+    bad_city = bool(
+        re.search(r"\bс\.\s|р-н|область|обл\.", city_name, re.I)
+        and not _NP_CITY_KNOWN.search(city_name)
+    )
+    if bad_city:
+        city_ref = ""
+        draft.pop("city_ref", None)
+        draft.pop("city_name", None)
     if city_ref and wh_ref:
         draft["city_ref"] = city_ref
         draft["warehouse_ref"] = wh_ref
         return draft
     if not raw:
         return draft
-    city_q = ""
-    m_city = re.search(
-        r"(?:м\.?\s*)?(київ|львів|одеса|дніпро|харків|запоріжжя|вінниця|полтава|"
-        r"чернігів|черкаси|суми|рівне|луцьк|тернопіль|івано[\-\s]?франківськ|"
-        r"ужгород|хмельницьк\w*|кривий\s+ріг|миколаїв|херсон|житомир|"
-        r"[А-ЯІЇЄҐA-Z][а-яіїєґa-zʼ']{2,})",
-        raw,
-        re.I,
-    )
-    if m_city:
-        city_q = m_city.group(1).strip()
+    city_q = _np_city_query_from_raw(raw, draft)
     wh_q = None
-    m_wh = re.search(r"(?:відділен\w*|отд\.?|№)\s*[:=]?\s*(\d{1,4})", raw, re.I)
+    m_wh = _NP_WH_NUM.search(raw)
     if m_wh:
-        wh_q = m_wh.group(1)
+        wh_q = next((g for g in m_wh.groups() if g), None)
     try:
-        if not city_ref and city_q:
+        if (not city_ref) and city_q:
             cities = await shop.np_cities(city_q)
             rows = cities.get("cities") or []
-            if rows:
-                pick = rows[0]
+            # Відсікти села/районні центри, якщо є точне місто
+            prefer = [
+                r for r in rows
+                if re.search(rf"\b{re.escape(city_q)}\b", (r.get("name") or ""), re.I)
+                and not re.search(r"\bс\.\s|селище", (r.get("name") or ""), re.I)
+            ]
+            pick = (prefer or rows)[0] if (prefer or rows) else None
+            if pick:
                 city_ref = pick.get("ref") or city_ref
                 draft["city_ref"] = city_ref
                 draft["city_name"] = pick.get("name") or city_q
@@ -1478,7 +1521,29 @@ def _wants_size_help(text: str) -> bool:
 
 
 async def _nudge_waiting_measures(conv: dict) -> None:
-    """Мʼякий пінг замірів; allow_duplicate — інакше size_ask CTA глушить відповідь."""
+    """Мʼякий пінг замірів; максимум 1 раз підряд — інакше зациклення на кожному inbound."""
+    history = db.list_messages(conv["id"], limit=10)
+    recent_nudge = 0
+    for m in history[-8:]:
+        if m.get("direction") != "out":
+            continue
+        body = (m.get("text") or "").lower()
+        if "кидайте два числа" in body or ("зріст" in body and "ваг" in body and "підбер" in body):
+            recent_nudge += 1
+    if recent_nudge >= 1:
+        # Уже просили — не спамити той самий nudge; мʼяко нагадати раз іншою фразою
+        draft = db.get_draft(conv["id"])
+        if draft.get("measures_nudge_hard"):
+            return
+        draft["measures_nudge_hard"] = True
+        db.save_draft(conv["id"], draft)
+        await _send_customer_message(
+            conv,
+            style.PHRASES.get("waiting_measures")
+            or "Добре 👌 Чекаю зріст і вагу одним повідомленням — одразу підберу розмір.",
+            allow_duplicate_cta=True,
+        )
+        return
     body = (
         style.PHRASES.get("waiting_measures_nudge")
         or style.PHRASES.get("waiting_measures")
@@ -1751,11 +1816,12 @@ async def _try_product_from_context(
         return None
     inbound = (inbound or "").strip()
     from . import retail as _retail
-    # Обмін / «заказывала костюм» — не підтягувати модель з історії в sales-nudge замірів
+    # Обмін / «заказывала костюм» / лише колір — не sales-nudge замірів
     if (
         draft.get("exchange_pending")
         or _retail.is_size_exchange(inbound)
         or _retail.is_post_order_opener(inbound)
+        or re.search(r"(?:колір|цвет|олива|olive)\b", inbound, re.I)
     ):
         return None
     if _retail.classify_intent(inbound) == "compare":
@@ -1876,12 +1942,38 @@ async def _try_product_from_context(
     # Менеджер уже в чаті після inbound — не перебиваємо
     if _auto.page_or_manager_replied_after_inbound(db.list_messages(conv["id"], limit=16)):
         return {"handled": True}
-    await _send_customer_message(
-        conv,
-        (style.PHRASES.get("product_seen") or "Бачу {name}{price}👌 Напишіть зріст і вагу — перевірю розмір і наявність.")
-        .format(name=name, price=price_bit),
-    )
+    await _send_customer_message(conv, _product_seen_line(name, top, inbound))
     return {"handled": True}
+
+
+def _product_seen_line(name: str, product: dict, inbound: str) -> str:
+    """Живе відкриття по товару: знижка / «хочу замовити» / звичайне."""
+    from . import retail as _retail
+
+    price = product.get("price")
+    old = product.get("old_price")
+    price_bit = f" — {price} грн" if price else ""
+    t = (inbound or "").lower()
+    wants_discount = bool(re.search(r"знижк|скидк|акці|дешев", t, re.I))
+    wants_order = bool(
+        _retail.classify_intent(inbound) == "order_start"
+        or re.search(r"замов|бер(у|емо)|куплю|оформ", t, re.I)
+    )
+    if wants_discount and price:
+        old_bit = f" замість {old}" if old and int(old) > int(price) else ""
+        return (
+            style.PHRASES.get("product_seen_discount")
+            or "Так, {name} зараз {price} грн{old} — це вже зі знижкою 👌 Напишіть зріст і вагу — підберу розмір."
+        ).format(name=name, price=price, old=old_bit)
+    if wants_order:
+        return (
+            style.PHRASES.get("product_seen_order")
+            or "Добре, {name}{price} 👌 Напишіть зріст і вагу — підберу розмір і одразу оформимо."
+        ).format(name=name, price=price_bit)
+    return (
+        style.PHRASES.get("product_seen")
+        or "Бачу {name}{price}👌 Напишіть зріст і вагу — перевірю розмір і наявність."
+    ).format(name=name, price=price_bit)
 
 
 def _bot_asked_measurements(history: list[dict]) -> bool:
@@ -1983,7 +2075,20 @@ async def _reply_size_availability(
             items[0]["size"] = size
             draft["items"] = items
         db.save_draft(conv["id"], draft)
-        body = style.size_ok(size, with_product=True)
+        # «Підійде S?» — спочатку підтвердження, не сухий sales CTA
+        hist = db.list_messages(conv["id"], limit=4)
+        last_in = ""
+        for m in reversed(hist):
+            if m.get("direction") == "in" and (m.get("text") or "").strip():
+                last_in = m.get("text") or ""
+                break
+        if re.search(r"підійд|подойд|чи\s+сяде|сяде\s*\?", last_in, re.I):
+            body = (
+                style.PHRASES.get("size_ok_confirm")
+                or "Так, {size} якраз під ваші параметри 👌 Є в наявності — оформлюємо?"
+            ).format(size=size)
+        else:
+            body = style.size_ok(size, with_product=True)
         if allow_cross_sell:
             nudge = retail.cross_sell_nudge(draft)
             if nudge:
@@ -2300,6 +2405,10 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
     if automation.page_or_manager_replied_after_inbound(history):
         return {"handled": True}
 
+    # Порожній текст (часто «тихе» вкладення вже оброблене) — не слати пусті відповіді
+    if not (text or "").strip():
+        return {"handled": True}
+
     draft_early = automation.sync_ask_flags_from_history(conv["id"], history)
     # Образа / «не пишіть» — повна тиша (уже відповіли один раз)
     if draft_early.get("do_not_contact") or draft_early.get("hostile_muted"):
@@ -2326,7 +2435,7 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
             sit = humanize.inbound_situation(text)
             if sit == "hostile":
                 pass  # обробить блок situation нижче
-            elif sit in ("soft_ack", "later", "waitlist", "price_decline", "parcel_hold"):
+            elif sit in ("soft_ack", "later", "waitlist", "price_decline", "order_decline", "parcel_hold"):
                 pass  # обробить блок situation нижче
             elif sit is None and not re.search(
                 r"менеджер|розмір|размер|зріст|рост|ваг|вес|модель|інш|альтернатив|"
@@ -2450,6 +2559,13 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
             return {"handled": True}
         await _send_customer_message(conv, humanize.parcel_hold_reply())
         return {"handled": True}
+    if situation == "order_decline":
+        draft_early["pause_sales"] = True
+        db.save_draft(conv["id"], draft_early)
+        if manager_last:
+            return {"handled": True}
+        await _send_customer_message(conv, humanize.order_decline_reply(draft_early))
+        return {"handled": True}
     if situation in ("price_decline", "later", "waitlist"):
         if situation == "price_decline" and not (
             draft_early.get("items") or draft_early.get("interest_product_id")
@@ -2521,9 +2637,10 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
         conv["id"], draft_early, history, inbound_text=text
     )
 
-    # «Яка ціна» / «54 розмір, ціна?» — цифра з картки; UA-розмір одразу
+    # «Яка ціна» / «яка цена» / «54 розмір, ціна?» — цифра з картки; UA-розмір одразу
     price_ask = re.search(
-        r"(?:яка|яку|скільки).{0,16}(?:цін|кошту)|вартіст|(?:ціна|цена)\s*\??\s*$",
+        r"(?:яка|яку|скільки|какая|какой).{0,20}(?:цін|цен|кошту)|вартіст|"
+        r"(?:ціна|цена)\s*\??\s*$|скок\w*\s*(?:цін|цен|сто\w*)",
         text or "",
         re.I,
     )
@@ -2590,11 +2707,62 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
                 db.save_draft(conv["id"], draft_early)
         if name and price:
             fit = draft_early.get("fit_size")
-            tail = f" За розміром орієнтуємось на {fit}." if fit else ""
-            if not fit and automation.should_ask_measurements(conv["id"], draft_early):
+            old = None
+            item0 = (draft_early.get("items") or [{}])[0] if draft_early.get("items") else {}
+            if isinstance(item0, dict):
+                old = item0.get("old_price")
+            if not old and draft_early.get("interest_product_id"):
+                prod_old = db.get_catalog_product(int(draft_early["interest_product_id"])) or {}
+                old = prod_old.get("old_price")
+            if old and int(old) > int(price):
+                head = f"{name} зараз {price} грн замість {old} — це вже зі знижкою."
+            else:
+                head = f"{name} зараз {price} грн."
+            if fit:
+                tail = f" За розміром орієнтуємось на {fit}."
+            elif automation.should_ask_measurements(conv["id"], draft_early):
                 tail = " Напишіть зріст і вагу — підберу розмір."
-            await _send_customer_message(conv, f"{name} зараз {price} грн.{tail}")
+            else:
+                tail = " Якщо зручно — киньте зріст і вагу одним рядком, підберу розмір."
+            await _send_customer_message(conv, f"{head}{tail}")
             return {"handled": True}
+
+    # Розмірна сітка / обхвати — одразу таблиця, не «напишіть зріст»
+    if retail.classify_intent(text) == "size_chart" or re.search(
+        r"розмірн\w*\s+сітк|сітк\w*\s+розмір|таблиц\w*\s+розмір",
+        text or "",
+        re.I,
+    ):
+        from . import size_charts
+
+        q = (
+            draft_early.get("interest_product_name")
+            or ((draft_early.get("items") or [{}])[0] or {}).get("name")
+            or text
+        )
+        chart = size_charts.find_chart(str(q or ""))
+        if not chart:
+            # з історії inbound з моделлю
+            for m in reversed(history or []):
+                if m.get("direction") != "in":
+                    continue
+                chart = size_charts.find_chart(m.get("text") or "")
+                if chart:
+                    break
+        if chart:
+            body = size_charts.format_chart_for_client(chart, draft_early.get("fit_size"))
+            await _send_customer_message(
+                conv,
+                body + "\n\nЯкщо зручно — напишіть зріст і вагу, підберу літеру під вас 👌",
+                allow_duplicate_cta=True,
+            )
+            return {"handled": True}
+        await _send_customer_message(
+            conv,
+            "Підкажіть модель (наприклад WOLFHART, Zulu, ALPHA Softshell) — надішлю сітку в см 👌",
+            quick_replies=style.PRODUCT_QUICK,
+        )
+        return {"handled": True}
 
     if retail.classify_intent(text) == "photo_ask":
         pid = draft_early.get("interest_product_id")
@@ -2780,6 +2948,48 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
     exchange_hit = await _handle_size_exchange(conv, text, draft_ex)
     if exchange_hit:
         return exchange_hit
+
+    # «Потрібна колір олива» — не size-nudge, а підтвердити колір
+    draft_color = db.get_draft(conv["id"])
+    color_m = re.search(
+        r"(?:колір|цвет)\s*[:=]?\s*(олива|olive|чорн\w*|black|син\w*|blue|хакі|khaki)|"
+        r"\b(олива|olive)\b|"
+        r"потріб\w*\s+(?:колір\s+)?(олива|olive|чорн\w*|black)",
+        text or "",
+        re.I,
+    )
+    if color_m and (draft_color.get("interest_product_id") or draft_color.get("items")):
+        color = next((g for g in color_m.groups() if g), "обраний")
+        color = re.sub(r"чорн\w*", "чорний", color, flags=re.I)
+        draft_color["color_pref"] = color
+        db.save_draft(conv["id"], draft_color)
+        # Спробувати підтягнути олива-варіант з каталогу
+        q = f"{draft_color.get('interest_product_name') or ''} {color}"
+        found = inventory.resolve_products(q, limit=5)
+        rows = found.get("products") or []
+        if rows:
+            pick = inventory.pick_best_product(q, rows) or rows[0]
+            from . import draft_ops
+            draft_color = draft_ops.apply_product_pick(
+                draft_color, pick, size=draft_color.get("fit_size")
+            )
+            db.save_draft(conv["id"], draft_color)
+        sz = draft_color.get("fit_size")
+        if sz:
+            await _send_customer_message(
+                conv,
+                (style.PHRASES.get("color_ack_sized") or "Так, {color} 👌 Розмір {size} є. Бажаєте оформити?").format(
+                    color=color, size=sz
+                ),
+            )
+        else:
+            await _send_customer_message(
+                conv,
+                (style.PHRASES.get("color_ack") or "Так, колір {color} є 👌 Напишіть зріст і вагу.").format(
+                    color=color
+                ),
+            )
+        return {"handled": True}
 
     inbound_text = (text or "").strip()
     inbound_fit = sizing.suggest_from_text(inbound_text)

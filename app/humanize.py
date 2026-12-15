@@ -37,6 +37,11 @@ _PRICE_DECLINE = re.compile(
     r"пенсі|не\s+по\s+кишен",
     re.I,
 )
+# «Ні» після «Бажаєте замовити?» — не питать зріст знову
+_ORDER_DECLINE = re.compile(
+    r"^(ні|нет|не\s+треба|не\s+потрібн\w*|не\s+хочу|не\s+буду|no|не)\s*[!?.]*$",
+    re.I,
+)
 _LATER = re.compile(
     r"пізніше|зарплат|не\s+зараз|потім\s+замов|ще\s+не\s+получив|"
     r"напишу\s+пізніше|коли\s+буду\s+готов",
@@ -61,8 +66,8 @@ _HOSTILE = re.compile(
 
 
 _SOFT_ACK_BLOCK = re.compile(
-    r"розмір|наявн|цін|цена|скільки|сколько|фото|замов|підібр|є\s*\?|"
-    r"ваг[аи]|зріст|см\b|кг\b|хл|xl\b|\d{2,3}",
+    r"розмір|размер|наявн|цін|цена|скільки|сколько|фото|фотк|замов|підібр|є\s*\?|"
+    r"ваг[аи]|зріст|рост|см\b|кг\b|хл|xl\b|обмін|обмен|\d{2,3}",
     re.I,
 )
 
@@ -78,6 +83,8 @@ def inbound_situation(text: str) -> str | None:
         return "parcel_hold"
     if _PRICE_DECLINE.search(t):
         return "price_decline"
+    if _ORDER_DECLINE.match(t):
+        return "order_decline"
     if _WAITLIST.search(t):
         return "waitlist"
     if _LATER.search(t):
@@ -138,6 +145,14 @@ def price_decline_reply(draft: dict | None) -> str:
             "Без додаткової знижки не тисну — напишіть, якщо передумаєте."
         )
     return "Розумію 👌 Без знижки нічого не оформлюємо. Напишіть, якщо зʼявиться інший варіант."
+
+
+def order_decline_reply(draft: dict | None = None) -> str:
+    """Коротке «ні» після пропозиції оформити — без нового size-ask."""
+    return (
+        style.PHRASES.get("order_decline")
+        or "Добре 👌 Нічого не оформлюємо. Якщо передумаєте — напишіть."
+    )
 
 
 def is_soft_ack(text: str) -> bool:
