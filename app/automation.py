@@ -446,7 +446,11 @@ def recently_sent_similar(conv_id: int, text: str, *, within_sec: int = 1800) ->
 
 
 def absorb_page_echo(conv_id: int, text: str) -> dict:
-    """З echo Meta витягнути модель / прапорці в чернетку."""
+    """З echo Meta витягнути модель / прапорці в чернетку.
+
+    Нова реклама з іменованою моделлю (WOLFHART тощо) або сильніший SKU
+    має перебити застарілий інтерес (кепка / порожній soft score).
+    """
     draft = db.get_draft(conv_id)
     changed = False
     t = text or ""
@@ -457,24 +461,53 @@ def absorb_page_echo(conv_id: int, text: str) -> dict:
         draft["meta_asked_pay"] = True
         draft["payment_choice_sent"] = True
         changed = True
-    m = _PRODUCT_FROM_AUTO.search(t)
-    # Менеджер назвав модель — можна оновити навіть якщо була інша
+
     force_product = is_live_manager_echo(t)
-    if m and (force_product or not draft.get("interest_product_id")):
-        token = m.group(0)
-        draft["interest_product_name"] = token.upper() if token.isascii() else token
-        # резолв саме за токеном моделі, не за всім текстом («куртка» тягнула Softshell замість WOLFHART)
-        try:
-            from . import inventory
+    pick = None
+    m = _PRODUCT_FROM_AUTO.search(t)
+    try:
+        from . import draft_ops, inventory
+
+        if m:
+            token = m.group(0)
+            # резолв саме за токеном моделі, не за всім текстом («куртка» тягнула Softshell замість WOLFHART)
             found = inventory.resolve_products(token, limit=5)
             rows = found.get("products") or []
             pick = inventory.pick_best_product(token, rows) if rows else None
-            if pick:
-                draft["interest_product_id"] = pick.get("product_id")
-                draft["interest_product_name"] = pick.get("name") or draft["interest_product_name"]
-        except Exception:
-            pass
-        changed = True
+            if not pick and rows:
+                pick = rows[0]
+        elif is_automated_page_echo(t) or draft.get("meta_asked_size"):
+            # Фліс / худі без wolfhart-токена — з повного тексту реклами
+            pick = draft_ops._resolve_from_page_echo(t)
+
+        cur_name = draft_ops._draft_product_label(draft)
+        from_ad = bool(is_automated_page_echo(t) or _META_AUTO.search(t))
+        if pick and draft_ops.should_upgrade_interest(
+            cur_name, pick, force=force_product, from_ad=from_ad
+        ):
+            draft = draft_ops.apply_product_pick(draft, pick, size=draft.get("fit_size"))
+            changed = True
+        elif m and force_product and not pick:
+            token = m.group(0)
+            draft["interest_product_name"] = token.upper() if token.isascii() else token
+            changed = True
+    except Exception:
+        # Фоллбек: стара поведінка лише для порожньої чернетки
+        if m and (force_product or not draft.get("interest_product_id")):
+            token = m.group(0)
+            draft["interest_product_name"] = token.upper() if token.isascii() else token
+            try:
+                from . import inventory
+                found = inventory.resolve_products(token, limit=5)
+                rows = found.get("products") or []
+                pick = inventory.pick_best_product(token, rows) if rows else None
+                if pick:
+                    draft["interest_product_id"] = pick.get("product_id")
+                    draft["interest_product_name"] = pick.get("name") or draft["interest_product_name"]
+            except Exception:
+                pass
+            changed = True
+
     if changed:
         db.save_draft(conv_id, draft)
     return draft

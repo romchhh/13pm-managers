@@ -222,6 +222,46 @@ async def np_cities(query: str) -> dict:
     }
 
 
+async def _np_warehouses_direct(city_ref: str, query: str | None = None) -> list[dict]:
+    """Фолбек: відділення напряму з API НП, якщо сайт порожній."""
+    if not cfg.nova_api_key or not (city_ref or "").strip():
+        return []
+    props: dict[str, Any] = {
+        "CityRef": city_ref.strip(),
+        "Limit": "50",
+    }
+    q = (query or "").strip()
+    if q:
+        props["FindByString"] = q
+    body = {
+        "apiKey": cfg.nova_api_key,
+        "modelName": "Address",
+        "calledMethod": "getWarehouses",
+        "methodProperties": props,
+    }
+    try:
+        async with _client() as c:
+            r = await c.post("https://api.novaposhta.ua/v2.0/json/", json=body)
+            data = r.json() if r.content else {}
+    except httpx.HTTPError:
+        return []
+    out: list[dict] = []
+    for item in data.get("data") or []:
+        if not isinstance(item, dict):
+            continue
+        ref = item.get("Ref")
+        name = item.get("Description") or item.get("DescriptionRu")
+        num = item.get("Number")
+        if ref and name:
+            out.append({"ref": ref, "name": name, "number": num})
+    if q and out:
+        # Точне відділення за номером, якщо передали «24»
+        exact = [w for w in out if str(w.get("number") or "") == q]
+        if exact:
+            return exact
+    return out[:30]
+
+
 async def np_warehouses(city_ref: str, query: str | None = None) -> dict:
     ref = (city_ref or "").strip()
     if not ref:
@@ -239,18 +279,20 @@ async def np_warehouses(city_ref: str, query: str | None = None) -> dict:
         if r.status_code >= 400:
             return {"ok": False, "error": r.text[:300], "warehouses": []}
     warehouses = _np_list(data, "warehouses")
-    return {
-        "ok": True,
-        "warehouses": [
-            {
-                "ref": w.get("ref"),
-                "name": w.get("description") or w.get("name"),
-                "number": w.get("number"),
-            }
-            for w in warehouses[:30]
-            if w.get("ref")
-        ],
-    }
+    rows = [
+        {
+            "ref": w.get("ref"),
+            "name": w.get("description") or w.get("name"),
+            "number": w.get("number"),
+        }
+        for w in warehouses[:30]
+        if w.get("ref")
+    ]
+    if not rows:
+        rows = await _np_warehouses_direct(ref, query)
+        if rows:
+            return {"ok": True, "warehouses": rows, "source": "nova_api"}
+    return {"ok": True, "warehouses": rows, "source": "site"}
 
 
 def _payment_url(data: Any) -> str | None:

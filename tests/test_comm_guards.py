@@ -211,14 +211,46 @@ def test_parse_messy_height_weight():
     assert sizing.parse_measurements("Обхват талії 104").get("waist_cm") == 104
 
 
+def test_parse_height_dash_weight_140_not_40():
+    """Баг: «зріст-180см.;вага-140 кг.» парсилось як 180/40 → розмір S."""
+    for raw in (
+        "зріст-180см.;вага-140 кг.",
+        "зріст-180см.;вага-140 кг",
+        "180см 140кг",
+        "зріст 180 вага 140",
+        "180 140",
+    ):
+        p = sizing.parse_measurements(raw)
+        assert p.get("height_cm") == 180, raw
+        assert p.get("weight_kg") == 140, (raw, p)
+        r = sizing.suggest_from_text(raw)
+        assert r.get("out_of_range") is True, (raw, r)
+        assert r.get("size") is None, (raw, r)
+
+
+def test_oversized_ua_64_66_question():
+    q = "Коли ви пошиєте великі розміри такі як 64-66 ?"
+    hit = sizing.oversized_size_question(q)
+    assert hit and hit.get("out_of_range")
+    assert "4XL" in (hit.get("say") or "") or "60" in (hit.get("say") or "")
+
+
 def test_size_letter_potribna_and_order_decline():
     from app.inventory import extract_size_preference
-    from app.humanize import inbound_situation
+    from app.humanize import inbound_situation, off_topic_redirect
 
     assert extract_size_preference("Потрібна s") == "S"
     assert extract_size_preference("Потрібна S") == "S"
     assert inbound_situation("Ні") == "order_decline"
     assert retail.classify_intent("Можно попросить ФОТКУ ? СПАСИБО") == "photo_ask"
+    # Ніч 14.12: «Это твой сын?» при BRAVO у чернетці → оформлення. Має бути мʼякий редірект.
+    assert off_topic_redirect(
+        "Это твой сын ?",
+        [],
+        {"interest_product_id": 3, "fit_size": "3XL"},
+    )
+    # «Дякую, цікавить темно синій» — не soft_ack / не закривати діалог
+    assert inbound_situation("Дякую, цікавить лише темно синій колір") is None
 
 
 def test_np_city_not_from_surname():
@@ -228,6 +260,45 @@ def test_np_city_not_from_surname():
     assert _np_city_query_from_raw(raw, {"name": "Зінченко Максим Костянтинович"}) == "Херсон"
     m = _NP_WH_NUM.search(raw)
     assert m and "24" in m.groups()
+
+
+def test_order_recap_strips_name_phone_from_oneline_delivery():
+    from app import retail, style
+
+    recap = retail.order_recap({
+        "items": [{"name": "Куртка WOLFHART без шевронів", "size": "S", "price": 4999}],
+        "fit_size": "S",
+        "name": "Зінченко Максим Костянтинович",
+        "phone": "380669992128",
+        "delivery_raw": (
+            "Зінченко Максим Костянтинович, 0669992128, м. Херсон, відділення нової пошти 24"
+        ),
+    })
+    assert recap.count("Зінченко Максим Костянтинович") == 1
+    assert "Херсон" in recap and "24" in recap
+    assert "ПІБ" not in style.size_ok("M", with_product=True)
+
+
+def test_followup_skips_when_contacts_already_in_draft():
+    """Після recap+PAY_COD не просити ПІБ знову, якщо контакти вже є."""
+    from app import retail
+
+    full = {
+        "items": [{"product_id": 73, "size": "S", "name": "WOLFHART"}],
+        "fit_size": "S",
+        "phone": "380669992128",
+        "name": "Зінченко Максим Костянтинович",
+        "delivery_raw": "м. Херсон, відділення нової пошти 24",
+        "order_confirmed": True,
+    }
+    assert retail.should_followup(full) is False
+    assert retail.should_followup({**full, "needs_np_manual": True}) is False
+    # Без контактів — follow-up ок
+    assert retail.should_followup({
+        "items": [{"product_id": 73, "size": "S"}],
+        "fit_size": "S",
+        "stock_ok": True,
+    }) is True
 
 
 def test_size_exchange_detectors():

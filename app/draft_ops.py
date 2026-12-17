@@ -26,7 +26,11 @@ _MODEL_SCORE = (
     (re.compile(r"charlie", re.I), 90),
     (re.compile(r"alpha\s*softshell|альф\w*\s*soft", re.I), 80),
     (re.compile(r"\balpha\b|альф\w*", re.I), 70),
+    (re.compile(r"флісов\w*\s+кофт|кофта\s+(?:blue|дснс)|дснс", re.I), 60),
+    (re.compile(r"худі|hoodie|\bnorth\b", re.I), 55),
     (re.compile(r"softshell|софтшел|13pm\s*soft", re.I), 35),
+    # Аксесуари — свідомо слабкі, щоб не перебивати куртку/кофту з реклами
+    (re.compile(r"кепк|шапк|панам|рукавиц|\bбаф\b|ремін|окуляр", re.I), 5),
 )
 _SPECIFIC_MODEL = re.compile(
     r"wolfhart|вольфхарт|\bwolf\b|bravo|браво|delta|дельта|"
@@ -39,6 +43,21 @@ _CATEGORY_ONLY = re.compile(
     r"(?:штани|куртк\w*|худі|кофт\w*|інше)\s*[!?.]*$",
     re.I,
 )
+_ACCESSORY = re.compile(
+    r"кепк|ripstop|шапк|панам|рукавиц|\bбаф\b|ремін|окуляр",
+    re.I,
+)
+# Meta Ads / commerce welcome — товар у outbound page echo
+_PAGE_AD_PRODUCT = re.compile(
+    r"новинка\s+від\s+бренд|"
+    r"спеціальн\w*\s+пропозиц|"
+    r"зараз\s+діє\s+знижка|"
+    r"щоб\s+правильно\s+підібрати\s+розмір|"
+    r"зимова\s+куртк|"
+    r"флісов\w*\s+кофт|"
+    r"replied\s+to\s+an\s+ad",
+    re.I,
+)
 
 
 def product_score(text: str | None) -> int:
@@ -48,6 +67,38 @@ def product_score(text: str | None) -> int:
         if rx.search(t):
             best = max(best, score)
     return best
+
+
+def _draft_product_label(draft: dict | None) -> str:
+    d = draft or {}
+    items = d.get("items") or []
+    item_name = ""
+    if items and isinstance(items[0], dict):
+        item_name = items[0].get("name") or ""
+    return item_name or d.get("interest_product_name") or ""
+
+
+def interest_strength(text: str | None) -> int:
+    """Сила інтересу: аксесуари придушені, навіть якщо в назві є «сильні» токени."""
+    t = text or ""
+    sc = product_score(t)
+    if _ACCESSORY.search(t) and sc < 70:
+        return min(sc, 10)
+    return sc
+
+
+def is_weak_interest(text: str | None) -> bool:
+    """Порожньо / аксесуар / майже без сигналу — можна замінити з Meta out.
+
+    Softshell (35) навмисно НЕ weak: інакше стара реклама WOLFHART у історії
+    перебивала б свідомий вибір Softshell.
+    """
+    t = (text or "").strip()
+    if not t:
+        return True
+    if _ACCESSORY.search(t):
+        return True
+    return interest_strength(t) < 20
 
 
 def _repair_stale_product_id(draft: dict) -> dict:
@@ -194,10 +245,82 @@ def _resolve_named_from_text(blob: str) -> dict | None:
     return pick
 
 
+def _resolve_from_page_echo(body: str) -> dict | None:
+    """Товар з Meta welcome / bot «Бачу…» (іменована модель або рекламний текст)."""
+    blob = (body or "").strip()
+    if not blob:
+        return None
+    pick = _resolve_named_from_text(blob)
+    if pick and not _ACCESSORY.search(pick.get("name") or ""):
+        return pick
+    m_out = _PRODUCT_OUT.search(blob)
+    if m_out:
+        found = inventory.resolve_products(m_out.group(0), limit=5)
+        rows = found.get("products") or []
+        if rows:
+            cand = inventory.pick_best_product(m_out.group(0), rows) or rows[0]
+            if cand and not _ACCESSORY.search(cand.get("name") or ""):
+                return cand
+    if not _PAGE_AD_PRODUCT.search(blob):
+        return None
+    found = inventory.resolve_products(blob, limit=5)
+    rows = found.get("products") or []
+    if not rows:
+        return None
+    cand = inventory.pick_best_product(blob, rows) or rows[0]
+    if not cand or _ACCESSORY.search(cand.get("name") or ""):
+        return None
+    # Реклама без іменованої моделі (фліс/худі) — ок; generic Softshell лише якщо явно в тексті
+    sc = product_score(cand.get("name") or "")
+    if sc >= 70:
+        return cand
+    if sc <= 35 and _GENERIC_SOFTSHELL.search(cand.get("name") or "") and not _GENERIC_SOFTSHELL.search(blob):
+        return None
+    if interest_strength(cand.get("name") or "") >= 50 or _PAGE_AD_PRODUCT.search(blob):
+        return cand
+    return None
+
+
+def should_upgrade_interest(
+    current_name: str | None,
+    pick: dict | None,
+    *,
+    force: bool = False,
+    from_ad: bool = False,
+) -> bool:
+    """Чи замінити поточний interest сильнішим pick (нова реклама / іменована модель)."""
+    if not pick or not pick.get("product_id"):
+        return False
+    if force:
+        return True
+    new_name = pick.get("name") or ""
+    if _ACCESSORY.search(new_name) and not _ACCESSORY.search(current_name or ""):
+        return False
+    cur = (current_name or "").strip()
+    cur_sc = interest_strength(cur)
+    new_sc = interest_strength(new_name)
+    if not cur:
+        return True
+    if new_sc > cur_sc:
+        # ALPHA (70) → ALPHA Softshell (80) без нової реклами — не чіпати;
+        # WOLFHART (100) → Softshell (35) / кепка — так
+        if cur_sc >= 70 and (new_sc - cur_sc) < 20 and not from_ad:
+            return False
+        return True
+    # Кепка / порожньо ← фліс або інший SKU з реклами (навіть якщо score близький)
+    if is_weak_interest(cur) and new_sc >= 50:
+        return True
+    if is_weak_interest(cur) and not _ACCESSORY.search(new_name) and new_sc >= 35:
+        return True
+    return False
+
+
 def recover_interest_from_history(history: list[dict], draft: dict | None = None) -> dict:
-    """Витягнути модель з останніх out («Бачу Штани BRAVO») якщо в чернетці порожньо."""
+    """Витягнути модель з найсвіжішого out («Бачу…» / Meta) якщо чернетка порожня/слабка."""
     d = dict(draft or {})
-    if d.get("interest_product_id") or d.get("items"):
+    cur_label = _draft_product_label(d)
+    # Порожня чернетка або слабкий інтерес (кепка після нової реклами куртки)
+    if (d.get("interest_product_id") or d.get("items")) and not is_weak_interest(cur_label):
         return d
     for m in reversed(history[-16:]):
         if m.get("direction") != "out":
@@ -205,18 +328,24 @@ def recover_interest_from_history(history: list[dict], draft: dict | None = None
         body = (m.get("text") or "").strip()
         if not body:
             continue
-        blob = body
-        m_out = _PRODUCT_OUT.search(body)
-        if m_out:
-            blob = m_out.group(0)
-        found = inventory.resolve_products(blob, limit=5)
-        rows = found.get("products") or []
-        if not rows:
+        pick = _resolve_from_page_echo(body)
+        if not pick:
+            blob = body
+            m_out = _PRODUCT_OUT.search(body)
+            if m_out:
+                blob = m_out.group(0)
+            else:
+                continue
+            found = inventory.resolve_products(blob, limit=5)
+            rows = found.get("products") or []
+            if not rows:
+                continue
+            pick = inventory.pick_best_product(blob, rows) or rows[0]
+        if not pick:
             continue
-        pick = inventory.pick_best_product(blob, rows) or rows[0]
-        d["interest_product_id"] = pick.get("product_id")
-        d["interest_product_name"] = pick.get("name")
-        return d
+        if d.get("interest_product_id") and not should_upgrade_interest(cur_label, pick):
+            return d
+        return apply_product_pick(d, pick, size=d.get("fit_size"))
     return d
 
 
@@ -252,16 +381,16 @@ def absorb_product_mention(draft: dict | None, text: str) -> dict:
 
 
 def repair_softshell_vs_named_model(draft: dict | None, history: list[dict] | None) -> dict:
-    """Якщо в чернетці Softshell, а клієнт писав WOLFHART — повернути іменовану модель."""
+    """Підняти іменовану модель / свіжу Meta-рекламу над Softshell, кепкою чи застарілим SKU.
+
+    Дивимось і inbound (ярлик реклами клієнта), і outbound (page echo Meta / «Бачу…»).
+    """
     d = dict(draft or {})
-    cur_name = (
-        ((d.get("items") or [{}])[0] or {}).get("name")
-        if d.get("items")
-        else None
-    ) or d.get("interest_product_name") or ""
-    cur_score = product_score(cur_name)
+    cur_name = _draft_product_label(d)
+    cur_score = interest_strength(cur_name)
     best_pick = None
     best_score = cur_score
+
     for m in history or []:
         if m.get("direction") != "in":
             continue
@@ -271,10 +400,29 @@ def repair_softshell_vs_named_model(draft: dict | None, history: list[dict] | No
         pick = _resolve_named_from_text(body)
         if not pick:
             continue
-        sc = product_score(pick.get("name") or body)
+        sc = interest_strength(pick.get("name") or body)
         if sc > best_score:
             best_score = sc
             best_pick = pick
+
+    # Outbound: лише найсвіжіший product-bearing out (Meta welcome / «Бачу…»).
+    # Не скануємо всю історію — інакше стара реклама WOLFHART б'є свіжий Softshell.
+    for m in reversed((history or [])[-16:]):
+        if m.get("direction") != "out":
+            continue
+        body = (m.get("text") or "").strip()
+        if not body:
+            continue
+        pick = _resolve_from_page_echo(body)
+        if not pick:
+            continue
+        label_now = (best_pick.get("name") if best_pick else None) or _draft_product_label(d)
+        from_ad = bool(_PAGE_AD_PRODUCT.search(body))
+        if should_upgrade_interest(label_now, pick, from_ad=from_ad):
+            best_pick = pick
+            best_score = interest_strength(pick.get("name") or body)
+        break
+
     if not best_pick:
         return d
     # Не чіпати, якщо клієнт сам назвав softshell і немає сильнішої моделі
@@ -283,14 +431,16 @@ def repair_softshell_vs_named_model(draft: dict | None, history: list[dict] | No
         for m in (history or [])
         if m.get("direction") == "in"
     )
+    draft_label = _draft_product_label(d)
     if (
-        _GENERIC_SOFTSHELL.search(cur_name)
+        _GENERIC_SOFTSHELL.search(draft_label)
         and _GENERIC_SOFTSHELL.search(inbound_blob)
         and not _SPECIFIC_MODEL.search(inbound_blob)
+        and interest_strength(best_pick.get("name") or "") <= 35
     ):
         return d
-    if best_score <= cur_score and not (
-        _GENERIC_SOFTSHELL.search(cur_name) and best_score >= 70
+    if not should_upgrade_interest(draft_label, best_pick) and not (
+        _GENERIC_SOFTSHELL.search(draft_label) and best_score >= 70
     ):
         return d
     return apply_product_pick(d, best_pick, size=d.get("fit_size"))
@@ -373,14 +523,17 @@ def reconcile_draft(
     history = history or []
     d = dict(draft or {})
 
-    # 1) Товар з поточного inbound + усієї історії inbound
+    # 1) Товар з поточного inbound + усієї історії inbound + outbound Meta/bot
     if inbound_text:
         d = absorb_product_mention(d, inbound_text)
     for m in history[-16:]:
         if m.get("direction") == "in" and (m.get("text") or "").strip():
             d = absorb_product_mention(d, m.get("text") or "")
     d = repair_softshell_vs_named_model(d, history)
-    if not d.get("interest_product_id") and not d.get("items"):
+    # Порожня чернетка АБО слабкий інтерес (кепка) при сильній моделі в out
+    if (not d.get("interest_product_id") and not d.get("items")) or is_weak_interest(
+        _draft_product_label(d)
+    ):
         d = recover_interest_from_history(history, d)
 
     # 2) Розмір

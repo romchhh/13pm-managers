@@ -809,6 +809,19 @@ async def _create_payment(conv_id: int, method: str = "full") -> dict:
     draft = await _resolve_np_from_draft(draft)
     db.save_draft(conv_id, draft)
     if not draft.get("city_ref") or not draft.get("warehouse_ref"):
+        raw = (draft.get("delivery_raw") or "").strip()
+        city_q = _np_city_query_from_raw(raw, draft)
+        wh_m = _NP_WH_NUM.search(raw)
+        wh_q = next((g for g in wh_m.groups() if g), None) if wh_m else None
+        # Клієнт уже дав «м. Херсон, відділення 24» — не крутити той самий запит
+        if city_q and wh_q:
+            return {
+                "ok": False,
+                "error": "np_refs_unresolved",
+                "say": "delivery_raw_complete",
+                "city_q": city_q,
+                "wh_q": wh_q,
+            }
         return {
             "ok": False,
             "error": "Missing required order fields",
@@ -1528,10 +1541,18 @@ async def _nudge_waiting_measures(conv: dict) -> None:
         if m.get("direction") != "out":
             continue
         body = (m.get("text") or "").lower()
-        if "кидайте два числа" in body or ("зріст" in body and "ваг" in body and "підбер" in body):
+        # Будь-яке недавнє прохання замірів / product_seen / вкладення — уже досить
+        if (
+            "кидайте два числа" in body
+            or "зріст і вагу" in body
+            or ("зріст" in body and "ваг" in body)
+            or "бачу вкладення" in body
+            or body.startswith("бачу ")
+            or body.startswith("добре, ")
+        ):
             recent_nudge += 1
     if recent_nudge >= 1:
-        # Уже просили — не спамити той самий nudge; мʼяко нагадати раз іншою фразою
+        # Уже просили — не спамити; максимум один мʼякий повтор
         draft = db.get_draft(conv["id"])
         if draft.get("measures_nudge_hard"):
             return
@@ -1539,17 +1560,13 @@ async def _nudge_waiting_measures(conv: dict) -> None:
         db.save_draft(conv["id"], draft)
         await _send_customer_message(
             conv,
-            style.PHRASES.get("waiting_measures")
-            or "Добре 👌 Чекаю зріст і вагу одним повідомленням — одразу підберу розмір.",
+            style.line("waiting_measures"),
             allow_duplicate_cta=True,
         )
         return
-    body = (
-        style.PHRASES.get("waiting_measures_nudge")
-        or style.PHRASES.get("waiting_measures")
-        or "Так 👌 Кидайте см і кг одним рядком — підберу розмір."
+    await _send_customer_message(
+        conv, style.line("waiting_measures_nudge"), allow_duplicate_cta=True
     )
-    await _send_customer_message(conv, body, allow_duplicate_cta=True)
 
 
 def _exchange_howto_text(size: str | None) -> str:
@@ -1934,13 +1951,14 @@ async def _try_product_from_context(
             return handled
 
     db.save_draft(conv["id"], draft)
-    # Сторінка/менеджер/бот уже просили зріст — модель фіксуємо, клієнту мʼякий пінг (не тиша)
     from . import automation as _auto
-    if not _auto.should_ask_measurements(conv["id"], draft):
-        await _nudge_waiting_measures(conv)
-        return {"handled": True}
     # Менеджер уже в чаті після inbound — не перебиваємо
     if _auto.page_or_manager_replied_after_inbound(db.list_messages(conv["id"], limit=16)):
+        return {"handled": True}
+    # Meta/бот уже просили зріст — лише коротко зафіксувати модель, без другого size-ask
+    if not _auto.should_ask_measurements(conv["id"], draft):
+        quiet = style.line("product_seen_quiet", name=name, price=price_bit)
+        await _send_customer_message(conv, quiet, allow_duplicate_cta=True)
         return {"handled": True}
     await _send_customer_message(conv, _product_seen_line(name, top, inbound))
     return {"handled": True}
@@ -1961,19 +1979,12 @@ def _product_seen_line(name: str, product: dict, inbound: str) -> str:
     )
     if wants_discount and price:
         old_bit = f" замість {old}" if old and int(old) > int(price) else ""
-        return (
-            style.PHRASES.get("product_seen_discount")
-            or "Так, {name} зараз {price} грн{old} — це вже зі знижкою 👌 Напишіть зріст і вагу — підберу розмір."
-        ).format(name=name, price=price, old=old_bit)
+        return style.line(
+            "product_seen_discount", name=name, price=price, old=old_bit
+        )
     if wants_order:
-        return (
-            style.PHRASES.get("product_seen_order")
-            or "Добре, {name}{price} 👌 Напишіть зріст і вагу — підберу розмір і одразу оформимо."
-        ).format(name=name, price=price_bit)
-    return (
-        style.PHRASES.get("product_seen")
-        or "Бачу {name}{price}👌 Напишіть зріст і вагу — перевірю розмір і наявність."
-    ).format(name=name, price=price_bit)
+        return style.line("product_seen_order", name=name, price=price_bit)
+    return style.line("product_seen", name=name, price=price_bit)
 
 
 def _bot_asked_measurements(history: list[dict]) -> bool:
@@ -2083,10 +2094,7 @@ async def _reply_size_availability(
                 last_in = m.get("text") or ""
                 break
         if re.search(r"підійд|подойд|чи\s+сяде|сяде\s*\?", last_in, re.I):
-            body = (
-                style.PHRASES.get("size_ok_confirm")
-                or "Так, {size} якраз під ваші параметри 👌 Є в наявності — оформлюємо?"
-            ).format(size=size)
+            body = style.line("size_ok_confirm", size=size)
         else:
             body = style.size_ok(size, with_product=True)
         if allow_cross_sell:
@@ -2273,7 +2281,7 @@ async def _handle_payload_shortcuts(conv: dict, text: str, draft: dict, known_si
             return {"handled": True}
         from . import automation as _auto_cat
         if _auto_cat.should_ask_measurements(conv["id"], draft):
-            await _send_customer_message(conv, style.PHRASES["size_ask_fast"])
+            await _send_customer_message(conv, style.line("size_ask_fast"))
         return {"handled": True}
 
     # Розмір кнопкою
@@ -2377,6 +2385,33 @@ async def _handle_payload_shortcuts(conv: dict, text: str, draft: dict, known_si
         err = result.get("error") or "Не вийшло створити оплату"
         err_l = err.lower()
         # Дружелюбніше, без сирого traceback / англ. API у чат
+        if result.get("say") == "delivery_raw_complete" or err == "np_refs_unresolved":
+            city_q = result.get("city_q") or ""
+            wh_q = result.get("wh_q") or ""
+            draft_pay = db.get_draft(conv["id"])
+            draft_pay["needs_np_manual"] = True
+            draft_pay["np_pending_city"] = city_q
+            draft_pay["np_pending_warehouse"] = wh_q
+            db.save_draft(conv["id"], draft_pay)
+            dest = f"{city_q}, відділення {wh_q}".strip(", ")
+            msg = (
+                f"Дякуємо, відділення вже є ({dest}) ✅ "
+                "Зараз звіримо його в Новій пошті і підтвердимо відправку сюди — "
+                "якщо щось не зійдеться, менеджер напише."
+            )
+            await _send_customer_message(conv, msg, allow_duplicate_cta=True)
+            # У чергу менеджеру без другого повідомлення клієнту
+            with db.conn() as c:
+                c.execute(
+                    "UPDATE conversations SET needs_human=1, handoff_reason=? WHERE id=?",
+                    (
+                        f"НП refs не з резолвились: {dest}. Перевірити відділення вручну.",
+                        conv["id"],
+                    ),
+                )
+            if _notify:
+                _notify(conv["id"], type="handoff", needs_human=True)
+            return {"handled": True}
         if "ПІБ" in err or "телефон" in err or "товар" in err_l or "чернетц" in err_l:
             msg = (
                 "Щоб оформити оплату, потрібні товар, ПІБ і телефон. "
@@ -2637,6 +2672,47 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
         conv["id"], draft_early, history, inbound_text=text
     )
 
+    # «Коли пошиєте 64–66 / 5XL?» — OOR, не просити зріст знову
+    big_q = sizing.oversized_size_question(text or "")
+    if big_q and big_q.get("out_of_range"):
+        draft_early["out_of_range_notified"] = True
+        draft_early["pause_sales"] = True
+        draft_early["out_of_range_reason"] = (big_q.get("reason") or "")[:200]
+        db.save_draft(conv["id"], draft_early)
+        await _send_customer_message(
+            conv,
+            big_q.get("say")
+            or "Зараз максимум 4XL. Більші розміри поки не шиємо — напишемо, коли зʼявляться 👌",
+            allow_duplicate_cta=True,
+        )
+        return {"handled": True}
+
+    # «Потрібна S» — одразу наявність, до nudge «Кидайте два числа»
+    size_pref_early = inventory.extract_size_preference(text or "")
+    if (
+        size_pref_early
+        and not retail.is_size_exchange(text or "")
+        and not sizing.letter_out_of_range(size_pref_early)
+    ):
+        _remember_fit(conv["id"], size=size_pref_early, source="customer")
+        draft_early = draft_ops.reconcile_and_save(
+            conv["id"], history=history, inbound_text=text
+        )
+        if draft_early.get("interest_product_id") or (draft_early.get("items") or []):
+            await _reply_size_availability(
+                conv, size_pref_early, draft_early, allow_cross_sell=False
+            )
+            return {"handled": True}
+        await _send_customer_message(
+            conv,
+            (
+                style.PHRASES.get("size_already_known")
+                or "Розмір {size} прийняв 👌 Яку модель оформлюємо?"
+            ).format(size=size_pref_early),
+            quick_replies=style.PRODUCT_QUICK,
+        )
+        return {"handled": True}
+
     # «Яка ціна» / «яка цена» / «54 розмір, ціна?» — цифра з картки; UA-розмір одразу
     price_ask = re.search(
         r"(?:яка|яку|скільки|какая|какой).{0,20}(?:цін|цен|кошту)|вартіст|"
@@ -2646,15 +2722,23 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
     )
     ua_in_text = sizing.parse_measurements(text or "").get("ua_size")
     if price_ask or (ua_in_text and re.search(r"цін|цена|скільки", text or "", re.I)):
-        if not (draft_early.get("items") or draft_early.get("interest_product_id")):
+        # Порожня або слабка чернетка (кепка) — підтягнути товар з недавнього out / Meta
+        if not (draft_early.get("items") or draft_early.get("interest_product_id")) or draft_ops.is_weak_interest(
+            draft_ops._draft_product_label(draft_early)
+        ):
             for m in list(reversed(history or []))[:12]:
                 blob = m.get("text") or ""
-                if not _PRODUCT_MENTION.search(blob):
+                pick = draft_ops._resolve_from_page_echo(blob)
+                if not pick and _PRODUCT_MENTION.search(blob):
+                    found = inventory.resolve_products(blob, limit=5)
+                    rows = found.get("products") or []
+                    if rows:
+                        pick = inventory.pick_best_product(blob, rows) or rows[0]
+                if not pick:
                     continue
-                found = inventory.resolve_products(blob, limit=5)
-                rows = found.get("products") or []
-                if rows:
-                    pick = inventory.pick_best_product(blob, rows) or rows[0]
+                if draft_ops.should_upgrade_interest(
+                    draft_ops._draft_product_label(draft_early), pick
+                ):
                     draft_early = draft_ops.apply_product_pick(draft_early, pick)
                     db.save_draft(conv["id"], draft_early)
                     break
@@ -2721,10 +2805,11 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
             if fit:
                 tail = f" За розміром орієнтуємось на {fit}."
             elif automation.should_ask_measurements(conv["id"], draft_early):
-                tail = " Напишіть зріст і вагу — підберу розмір."
+                tail = " Якщо зручно — напишіть зріст і вагу одним рядком, підберу розмір."
             else:
-                tail = " Якщо зручно — киньте зріст і вагу одним рядком, підберу розмір."
-            await _send_customer_message(conv, f"{head}{tail}")
+                # Meta вже питала зріст — не дублювати довгим CTA
+                tail = ""
+            await _send_customer_message(conv, f"{head}{tail}".strip())
             return {"handled": True}
 
     # Розмірна сітка / обхвати — одразу таблиця, не «напишіть зріст»

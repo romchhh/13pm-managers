@@ -92,7 +92,7 @@ def test_try_order_keeps_bravo_not_need_product(monkeypatch):
     monkeypatch.setattr("app.assist.db.save_draft", _save)
     monkeypatch.setattr(
         "app.retail.order_recap",
-        lambda d: f"recap {d.get('interest_product_name')}",
+        lambda d, _history=None: f"recap {d.get('interest_product_name')}",
     )
 
     out = assist.try_order_details_reply({"id": 1}, contacts, history)

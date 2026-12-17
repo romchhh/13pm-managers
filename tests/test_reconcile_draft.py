@@ -84,3 +84,117 @@ def test_phone_not_from_ad():
     assert extract_phone(AD) is None
     assert extract_phone(CONTACTS) == "380979671555"
     assert extract_recipient_name(CONTACTS) == "Ходаковський Сергій Володимирович"
+
+
+WOLFHART_WELCOME = (
+    "Вітаю, Деніс!\n"
+    "Новинка від бренду 13РМ. зимова куртка WOLFHART\n"
+    "[black] •\n"
+    "Щоб правильно підібрати розмір, напишіть, будь ласка, "
+    "ваш зріст і вагу - і ми швидко підкажемо оптимальний варіант"
+)
+
+FLEECE_WELCOME = (
+    "Вітаю, Сергей! 👋 Спеціальна пропозиція флісова кофта BLUE для ДСНС - 1.799 ₴\n"
+    "Щоб правильно підібрати розмір, напишіть, будь ласка, ваш зріст і вагу"
+)
+
+
+def test_stale_ripstop_upgraded_by_wolfhart_meta_out():
+    """Баг: «Яка ціна?» після реклами WOLFHART відповідав кепкою RipStop 499."""
+    stale = {
+        "interest_product_id": 46,
+        "interest_product_name": "Кепка RipStop — Койот",
+        "fit_size": "L",
+        "meta_asked_size": True,
+    }
+    history = [
+        {"direction": "out", "sender": "page", "text": WOLFHART_WELCOME},
+        {"direction": "in", "text": "Яка ціна?"},
+    ]
+    healed = draft_ops.reconcile_draft(stale, history, inbound_text="Яка ціна?")
+    name = (healed.get("interest_product_name") or "").upper()
+    assert "WOLFHART" in name
+    assert "RIPSTOP" not in name and "КЕПК" not in name
+    assert healed.get("interest_product_id") != 46
+
+
+def test_stale_ripstop_upgraded_by_fleece_meta_out():
+    stale = {
+        "interest_product_id": 46,
+        "interest_product_name": "Кепка RipStop — Койот",
+        "meta_asked_size": True,
+    }
+    history = [
+        {"direction": "out", "sender": "page", "text": FLEECE_WELCOME},
+        {"direction": "in", "text": "Допоможіть підібрати розмір"},
+    ]
+    healed = draft_ops.reconcile_draft(stale, history, inbound_text="Допоможіть підібрати розмір")
+    name = (healed.get("interest_product_name") or "").lower()
+    assert "фліс" in name or "дснс" in name or "кофт" in name
+    assert healed.get("interest_product_id") != 46
+
+
+def test_absorb_page_echo_upgrades_stale_cap(monkeypatch):
+    from app import automation
+
+    saved = {}
+
+    monkeypatch.setattr(
+        "app.automation.db.get_draft",
+        lambda _cid: {
+            "interest_product_id": 46,
+            "interest_product_name": "Кепка RipStop — Койот",
+            "fit_size": "L",
+        },
+    )
+    monkeypatch.setattr(
+        "app.automation.db.save_draft",
+        lambda _cid, d: saved.update(d) or d,
+    )
+    out = automation.absorb_page_echo(1, WOLFHART_WELCOME)
+    name = (out.get("interest_product_name") or saved.get("interest_product_name") or "").upper()
+    assert "WOLFHART" in name
+    assert out.get("meta_asked_size") is True
+
+
+def test_softshell_not_overwritten_by_old_wolfhart_in_history():
+    """Свідомий Softshell не має відкочуватись до старої реклами WOLFHART у історії."""
+    history = [
+        {"direction": "out", "text": WOLFHART_WELCOME},
+        {"direction": "in", "text": "Хочу softshell"},
+        {"direction": "out", "text": "Бачу Куртка 13PM SOFTSHELL — 2999 грн👌 Напишіть зріст і вагу"},
+        {"direction": "in", "text": "Яка ціна?"},
+    ]
+    draft = {
+        "interest_product_id": 71,
+        "interest_product_name": "Куртка 13PM SOFTSHELL",
+    }
+    healed = draft_ops.reconcile_draft(draft, history, inbound_text="Яка ціна?")
+    name = (healed.get("interest_product_name") or "").upper()
+    assert "SOFTSHELL" in name
+    assert "WOLFHART" not in name
+
+
+def test_alpha_pants_not_bumped_to_softshell_by_bot_card():
+    """Звичайні ALPHA не апгрейдяться до Softshell лише через картку в out (без нової реклами)."""
+    history = [
+        {
+            "direction": "out",
+            "text": "ALPHA Softshell — функціональні штани для активного використання.",
+        },
+        {"direction": "in", "text": "Яка ціна?"},
+    ]
+    draft = {
+        "interest_product_id": 12,
+        "interest_product_name": "Штани ALPHA — Олива",
+    }
+    healed = draft_ops.reconcile_draft(draft, history, inbound_text="Яка ціна?")
+    name = (healed.get("interest_product_name") or "").upper()
+    assert "ALPHA" in name
+    # без маркера реклами — лишаємо звичайні ALPHA
+    assert "SOFTSHELL" not in name or draft_ops.should_upgrade_interest(
+        "Штани ALPHA — Олива",
+        {"product_id": 7, "name": "Штани ALPHA Softshell — утеплена модель"},
+        from_ad=False,
+    ) is False

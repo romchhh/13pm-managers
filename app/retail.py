@@ -510,20 +510,36 @@ def order_recap(draft: dict | None, history: list[dict] | None = None) -> str:
     if phone:
         lines.append(f"• Тел: {phone}")
     if delivery:
-        # Не дублювати весь блок, якщо ПІБ+тел уже окремо
+        # Не дублювати ПІБ/тел у доставці (і з переносами, і з комами в одному рядку)
         short = delivery
-        if name and name in short:
-            # лишаємо місто/відділення
-            parts = [ln.strip() for ln in short.splitlines() if ln.strip()]
-            keep = []
-            for ln in parts:
-                if name and name in ln:
+        parts = []
+        for chunk in re.split(r"[\n;]+|,", short):
+            ln = chunk.strip(" .")
+            if not ln:
+                continue
+            if name and name.lower() in ln.lower():
+                # «ПІБ, 066…, м. Херсон…» — витягнути хвіст після імені
+                rest = ln
+                idx = rest.lower().find(name.lower())
+                if idx >= 0:
+                    rest = (rest[:idx] + rest[idx + len(name):]).strip(" ,;")
+                ln = rest
+                if not ln:
                     continue
-                if phone and re.sub(r"\D", "", phone)[-9:] in re.sub(r"\D", "", ln):
-                    continue
-                keep.append(ln)
-            short = ", ".join(keep) if keep else short
-        lines.append(f"• Доставка: {short[:120]}")
+            if phone:
+                digits = re.sub(r"\D", "", phone)[-9:]
+                if digits and digits in re.sub(r"\D", "", ln):
+                    ln = re.sub(
+                        r"(?:\+?38)?0?\d{9,12}",
+                        "",
+                        ln,
+                    ).strip(" ,;")
+                    if not ln:
+                        continue
+            parts.append(ln)
+        short = ", ".join(parts) if parts else ""
+        if short:
+            lines.append(f"• Доставка: {short[:120]}")
     lines.append("Все вірно?")
     return "\n".join(lines)
 
@@ -706,7 +722,19 @@ def should_followup(draft: dict | None) -> bool:
         return False  # чекаємо заміри — не пінгувати
     if d.get("ttn") or d.get("shipment_by_manager") or d.get("pause_sales"):
         return False
+    if d.get("needs_np_manual"):
+        return False
     stage = order_stage(d)
+    # Контакти вже повні (ПІБ+тел+НП) — не просити їх знову follow-up'ом
+    from . import assist as _assist
+    if (
+        d.get("phone")
+        and d.get("name")
+        and not _assist.is_bad_recipient_name(d.get("name"))
+        and (d.get("delivery_raw") or d.get("city_ref"))
+        and stage in (STAGE_CONFIRM, STAGE_PAY, STAGE_DONE)
+    ):
+        return False
     # Лише коли вже є товар+розмір і чекаємо контакти/підтвердження/оплату
     if stage in (STAGE_CONTACTS, STAGE_CONFIRM, STAGE_PAY):
         return True

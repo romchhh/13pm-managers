@@ -549,6 +549,15 @@ def needs_client_followup(conv: dict, history: list[dict] | None = None) -> bool
         or draft.get("pause_sales")
         or draft.get("do_not_contact")
         or draft.get("hostile_muted")
+        or draft.get("needs_np_manual")
+    ):
+        return False
+    # Уже є ПІБ + телефон + відділення — не просити те саме знову
+    if (
+        draft.get("phone")
+        and draft.get("name")
+        and not is_bad_recipient_name(draft.get("name"))
+        and (draft.get("delivery_raw") or draft.get("city_ref"))
     ):
         return False
     # Не пінгувати одразу після ескалації / «менеджер звʼяжеться» / «розміру немає»

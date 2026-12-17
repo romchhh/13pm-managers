@@ -10,6 +10,13 @@ _OFF_TOPIC = re.compile(
     r"прайс\s*\(|/usd\b|долар",
     re.I,
 )
+# Жарт / особисте / «хто на фото» — навіть при активній чернетці не пушити ПІБ
+_NONSENSE_CHAT = re.compile(
+    r"это\s+тво[йи]\s+сын|це\s+тві[йі]\s+син|хто\s+(?:це|на\s+фото)|"
+    r"who\s+is\s+(?:this|he|she)|твій\s+хлопчик|твоя\s+доч|"
+    r"познаком|dating|сватай|виходиш\s+зам[іу]ж",
+    re.I,
+)
 _RETAIL_SIGNAL = re.compile(
     r"13pm|тактич|штан|куртк|худі|кофт|wolf|вольф|bravo|браво|alpha|альф\w*|"
     r"delta|дельт\w*|zulu|зулу|softshell|розмір|зріст|ваг|нової\s+пошт|накладн|"
@@ -67,7 +74,9 @@ _HOSTILE = re.compile(
 
 _SOFT_ACK_BLOCK = re.compile(
     r"розмір|размер|наявн|цін|цена|скільки|сколько|фото|фотк|замов|підібр|є\s*\?|"
-    r"ваг[аи]|зріст|рост|см\b|кг\b|хл|xl\b|обмін|обмен|\d{2,3}",
+    r"ваг[аи]|зріст|рост|см\b|кг\b|хл|xl\b|обмін|обмен|\d{2,3}|"
+    r"колір|цвет|сині|чорн|олива|olive|цікав|хочу|бер[уемо]|"
+    r"темно[\s-]?син",
     re.I,
 )
 
@@ -114,11 +123,11 @@ def parcel_hold_reply() -> str:
 
 
 def later_reply() -> str:
-    return "Добре 👌 Пишіть, коли будете готові — підберемо і оформимо."
+    return style.line("ack_soft")
 
 
 def waitlist_reply() -> str:
-    return "Добре 👌 Як тільки зʼявиться ваш розмір — напишемо. Більше нічого зараз не потрібно."
+    return "Добре 👌 Як зʼявиться ваш розмір — одразу напишемо."
 
 
 def price_decline_reply(draft: dict | None) -> str:
@@ -136,23 +145,20 @@ def price_decline_reply(draft: dict | None) -> str:
         price = price if price is not None else prod.get("price")
     if name and price and old and int(old) > int(price):
         return (
-            f"Розумію 👌 {name} зараз {price} грн замість {old} — це вже зі знижкою. "
-            "Якщо не підходить, нічого не оформлюємо."
+            f"Розумію 👌 {name} зараз {price} грн замість {old} — уже зі знижкою. "
+            "Якщо не заходить — нічого не оформлюємо."
         )
     if name and price:
         return (
-            f"Розумію 👌 {name} зараз {price} грн. "
-            "Без додаткової знижки не тисну — напишіть, якщо передумаєте."
+            f"Розумію 👌 {name} — {price} грн. "
+            "Без додаткової знижки не тисну; напишіть, якщо передумаєте."
         )
-    return "Розумію 👌 Без знижки нічого не оформлюємо. Напишіть, якщо зʼявиться інший варіант."
+    return "Розумію 👌 Без знижки не оформлюємо. Якщо зʼявиться інший варіант — пишіть."
 
 
 def order_decline_reply(draft: dict | None = None) -> str:
     """Коротке «ні» після пропозиції оформити — без нового size-ask."""
-    return (
-        style.PHRASES.get("order_decline")
-        or "Добре 👌 Нічого не оформлюємо. Якщо передумаєте — напишіть."
-    )
+    return style.line("order_decline")
 
 
 def is_soft_ack(text: str) -> bool:
@@ -211,6 +217,10 @@ def is_retail_context(text: str, history: list[dict] | None = None, draft: dict 
 
 def off_topic_redirect(text: str, history: list[dict] | None = None, draft: dict | None = None) -> str | None:
     """Коротко повернути до магазину, якщо явно не про 13pm."""
+    t = (text or "").strip()
+    # «Это твой сын?» при активній чернетці — не оформлювати відправку
+    if t and _NONSENSE_CHAT.search(t) and not _RETAIL_SIGNAL.search(t):
+        return style.line("off_topic_soft")
     if is_retail_context(text, history, draft):
         return None
     blob = _blob(text, history)
@@ -218,10 +228,7 @@ def off_topic_redirect(text: str, history: list[dict] | None = None, draft: dict
         return None
     if not _OFF_TOPIC.search(blob):
         return None
-    return style.PHRASES.get(
-        "off_topic",
-        "Це здається не про наш магазин одягу 😊 Підкажу по штанах, куртках і розмірах 13pm — що шукаєте?",
-    )
+    return style.line("off_topic")
 
 
 def trivial_ack_reply(text: str, draft: dict | None) -> str | None:
@@ -236,7 +243,7 @@ def trivial_ack_reply(text: str, draft: dict | None) -> str | None:
         retail.STAGE_DONE,
     ):
         return None
-    return style.PHRASES.get("ack_soft", "Добре 👌 Я на зв'язку — напишіть, коли будете готові продовжити.")
+    return style.line("ack_soft")
 
 
 def polish_outbound(text: str) -> str:
@@ -282,14 +289,8 @@ def polish_outbound(text: str) -> str:
 
 def measures_ack(*, product_name: str | None = None) -> str:
     if product_name:
-        return style.PHRASES.get(
-            "measures_ack_product",
-            "Дякую 👌 Зараз підберу розмір по {name} і перевірю наявність.",
-        ).format(name=product_name)
-    return style.PHRASES.get(
-        "measures_ack",
-        "Дякую 👌 Зараз підберу розмір і перевірю наявність.",
-    )
+        return style.line("measures_ack_product", name=product_name)
+    return style.line("measures_ack")
 
 
 def should_repeat_icebreaker_nudge(history: list[dict], text: str) -> bool:
@@ -315,11 +316,12 @@ def llm_human_hints(draft: dict | None, history: list[dict]) -> str:
     """Додаткові правила для моделі в цьому ході."""
     lines = [
         "Людський стиль (обовʼязково):",
+        "- Як у реальному директі: коротко, тепло, своїми словами — не скрипт колл-центру.",
         "- Одне повідомлення = одна дія або одне питання.",
         "- Не дублюй те, що page/бот уже написали в останніх 3–4 репліках.",
-        "- Звертайся «ваш/вам», без «ти/тобі». Без markdown і без ![фото](url).",
-        "- Якщо клієнт надіслав лише зріст/вагу — спочатку коротко «дякую», потім розмір/наявність.",
-        "- Не представляйся як AI або стороння агенція.",
+        "- «Ваш/вам», без «ти/тобі». Без markdown і без ![фото](url).",
+        "- Якщо лише зріст/вага — коротко «дякую», потім розмір/наявність.",
+        "- Не канцелярит («здійснюємо», «проінформовано»). Не представляйся як AI.",
     ]
     outs = [m for m in history[-6:] if m.get("direction") == "out" and (m.get("text") or "").strip()]
     if outs:
