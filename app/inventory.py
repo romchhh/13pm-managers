@@ -6,14 +6,24 @@ from typing import Any
 
 from . import db, shop
 
-_SIZE_RE = re.compile(
-    r"(?:\b|розмір[у]?\s*)(?P<s>"
-    r"7xl|6xl|5xl|4xl|3xl|2xl|xxl|xl|xs|s|m|l"
-    r"|[5-7]хл|[5-7]хі|[2-4]?х{1,4}л|хл|ххл|с|м"
-    r")\b",
+# Широкий пошук «схоже на розмір» у тексті; сенс — у normalize_size (описки теж).
+_SIZE_TOKEN_RE = re.compile(
+    r"(?<![A-Za-zА-Яа-яІіЇїЄєҐґ0-9])"
+    r"(?:"
+    r"(?P<a>\d{1,2})\s*[.\-–]?\s*[xхXХ]{1,5}\s*[lлLЛіІиИ]?"  # 2xl, 2xxl, 2 хл, 4.5.хл, 2x
+    r"|(?P<b>[xхXХ]{1,5}\s*[lлLЛ])"  # xxl, ххл, xxxl
+    r"|(?P<c>xs|хс)"
+    r"|(?P<d>[sSсСmMмМlLлЛ])"  # s/m/l + кирилиця
+    r")"
+    r"(?![A-Za-zА-Яа-яІіЇїЄєҐґ0-9])",
     re.I,
 )
-_CYR_TO_LAT = {"Х": "X", "х": "x", "Л": "L", "л": "l", "С": "S", "с": "s", "М": "M", "м": "m"}
+_CYR_TO_LAT = {
+    "Х": "X", "х": "x", "Л": "L", "л": "l",
+    "С": "S", "с": "s", "М": "M", "м": "m",
+    "І": "I", "і": "i", "И": "I", "и": "i",
+}
+_CANON_SIZES = ("XS", "S", "M", "L", "XL", "2XL", "3XL", "4XL", "5XL", "6XL", "7XL")
 _ALIAS = (
     (r"bravo|браво", "bravo"),
     (r"delta|дельта", "delta"),
@@ -24,44 +34,91 @@ _ALIAS = (
 
 
 def normalize_size(size: str | None) -> str | None:
+    """Єдиний мозок розміру: 2xxl / 2ххл / ХХЛ / 2 х л → 2XL тощо.
+
+    Правила:
+    - зайві X при цифрі — описка («2XXL» = 2XL, не 3XL);
+    - без цифри X-и рахуємо: XL, XXL→2XL, XXXL→3XL…;
+    - кирилиця Х/Л/С/М і пробіли/крапки ігноруються.
+    """
     if not size:
         return None
     s = (size or "").strip()
     for a, b in _CYR_TO_LAT.items():
         s = s.replace(a, b)
-    s = s.upper().replace(" ", "")
-    # «7хі» / «7хи» — опечатка клієнта замість XL
-    s = (
-        s.replace("ХІ", "XL").replace("XІ", "XL").replace("XI", "XL")
-        .replace("ХИ", "XL").replace("XИ", "XL").replace("HI", "XL")
-    )
-    mapping = {
-        "ХL": "XL", "ХХL": "2XL", "ХХХL": "3XL", "ХХХХL": "4XL",
-        "XL": "XL", "XXL": "2XL", "XXXL": "3XL", "XXXXL": "4XL",
-        "2XL": "2XL", "3XL": "3XL", "4XL": "4XL",
-        "5XL": "5XL", "6XL": "6XL", "7XL": "7XL",
-        "5ХL": "5XL", "6ХL": "6XL", "7ХL": "7XL",
-        "XS": "XS", "S": "S", "M": "M", "L": "L",
-    }
-    return mapping.get(s, s)
+    s = s.upper()
+    s = re.sub(r"[\s.\-_–]+", "", s)
+    # «7хі» / «7хи» / «XI» — опечатка замість XL
+    s = re.sub(r"(\d)?X[IH]$", lambda m: f"{m.group(1) or ''}XL", s)
+    s = s.replace("ХІ", "XL").replace("XІ", "XL")
+
+    if s in ("XS", "S", "M", "L"):
+        return s
+
+    # N + X{k} + optional L  →  N XL  (2XXL, 2X, 3XXXL…)
+    m = re.fullmatch(r"([1-9]\d?)X{1,6}L?", s)
+    if m:
+        n = int(m.group(1))
+        if 2 <= n <= 9:
+            return f"{n}XL"
+        if n == 1:
+            return "XL"
+
+    # X{k}L без цифри: XL / XXL→2XL / XXXL→3XL…
+    m = re.fullmatch(r"X{1,6}L", s)
+    if m:
+        k = len(m.group(0)) - 1  # кількість X
+        if k == 1:
+            return "XL"
+        if 2 <= k <= 9:
+            return f"{k}XL"
+
+    # уже канонічне
+    if s in _CANON_SIZES:
+        return s
+    return s if s else None
 
 
 def extract_size(text: str) -> str | None:
-    m = _SIZE_RE.search(text or "")
-    if not m:
+    """Знайти розмір у фразі клієнта, включно з описами."""
+    t = text or ""
+    if not t.strip():
         return None
-    return normalize_size(m.group("s"))
+    best: str | None = None
+    best_rank = -1
+    rank = {s: i for i, s in enumerate(_CANON_SIZES)}
+    for m in _SIZE_TOKEN_RE.finditer(t):
+        raw = m.group(0)
+        # «с» / «м» у середині слова вже відсічені lookaround;
+        # одиночна «с»/«м» у довгій фразі без маркера розміру — слабкий сигнал
+        ns = normalize_size(raw)
+        if not ns or ns not in rank:
+            # 5XL+ теж валідний токен (OOR далі)
+            if ns and re.fullmatch(r"[5-9]XL", ns or ""):
+                return ns
+            continue
+        # не брати голу «S/M/L» з довгого речення без «розмір/беру/…»
+        if ns in ("S", "M", "L", "XS") and len(t) > 12:
+            if not re.search(
+                r"розмір|размер|бер[уемо]|потріб|нужн|хочу|давайте|оформ|відправ|"
+                r"є\s*\?|наявн|liter|літер",
+                t,
+                re.I,
+            ):
+                continue
+        r = rank[ns]
+        if r > best_rank:
+            best_rank = r
+            best = ns
+    return best
 
 
 # Явний вибір літери («Я думаю L», «Можливо L», «розмір L відправимо»).
 # Не плутати з «чи є розмір L?» — це stock_ask.
-_SIZE_PREF_RE = re.compile(
-    r"(?:^|\b)(?:я\s+)?(?:думаю|можливо|краще|беру|хочу|давайте|"
-    r"зроб(?:и|іть)|відправ\w*|оформ\w*|залиша\w*|лиш\w*|"
-    r"потріб\w*|нужн\w*|надо|нада)\s+"
-    r"(?:розмір\s+|размер\s+)?(?P<s>4XL|3XL|2XL|XXL|XL|XS|S|M|L)\b"
-    r"|(?:^|\b)(?:розмір|размер)\s+(?P<s2>4XL|3XL|2XL|XXL|XL|XS|S|M|L)\b"
-    r"|^(?P<s3>4XL|3XL|2XL|XXL|XL|XS|S|M|L)\s*[!?.]*$",
+_SIZE_PREF_HINT = re.compile(
+    r"(?:думаю|можливо|краще|беру|хочу|давайте|зроб(?:и|іть)|"
+    r"відправ\w*|оформ\w*|залиша\w*|лиш\w*|потріб\w*|нужн\w*|надо|нада|"
+    r"розмір|размер|тоді|ок|беремо|давай)",
     re.I,
 )
 _SIZE_QUESTION = re.compile(
@@ -81,11 +138,21 @@ def extract_size_preference(text: str) -> str | None:
         r"думаю|можливо|краще|беру|відправ|оформ|залиша", t, re.I
     ):
         return None
-    m = _SIZE_PREF_RE.search(t)
-    if not m:
+    letter = extract_size(t)
+    if not letter:
         return None
-    raw = m.group("s") or m.group("s2") or m.group("s3")
-    return normalize_size(raw)
+    # Коротке «2xl» / «2xxl» / «XXL» — завжди вибір
+    if len(t) <= 24 or re.fullmatch(r"[\s!?.]*[\wхХxXлЛ\d.\-–]+[\s!?.]*", t):
+        return letter
+    # У довшому тексті — якщо є натяк на вибір або літера XL-ряду
+    if letter in ("XL", "2XL", "3XL", "4XL", "5XL", "6XL", "7XL") or _SIZE_PREF_HINT.search(t):
+        return letter
+    # «56 (xxl)» / дужки
+    if re.search(r"[(\[].{0,6}" + re.escape(letter) + r".{0,6}[)\]]", t, re.I):
+        return letter
+    if re.search(r"[(\[]\s*[xх]{1,4}\s*[lл]", t, re.I):
+        return letter
+    return None
 
 
 def _sizes_in_stock(product: dict) -> list[dict]:
@@ -376,14 +443,15 @@ def detected_model_keys(text: str) -> list[str]:
 def _color_tokens(query: str) -> set[str]:
     q = _fold_model_text(query or "")
     found: set[str] = set()
-    mapping = (
-        (("oliv", "олив", "olive"), "olive"),
-        (("чорн", "black", "блэк"), "black"),
-        (("син", "blue", "темн"), "blue"),
-        (("сір", "сер", "gray", "grey"), "grey"),
+    # Word-ish: не ловити «сер» у «середні», «син» у випадкових стемах без кольору
+    patterns = (
+        (r"oliv|олив|olive", "olive"),
+        (r"чорн|black|блэк", "black"),
+        (r"темно[\s\-]?син|тёмн\w*\s*син|\bblue\b|(?<![а-яіїєґa-z])син(?:ій|і|я|є|ього|ому)?(?![а-яіїєґa-z])", "blue"),
+        (r"\bсір(?:ий|а|е|і)?\b|\bсер(?:ий|а|е|і)?\b|\bgray\b|\bgrey\b", "grey"),
     )
-    for keys, token in mapping:
-        if any(k in q for k in keys):
+    for pat, token in patterns:
+        if re.search(pat, q, re.I):
             found.add(token)
     return found
 
@@ -405,6 +473,7 @@ def pick_best_product(query: str, rows: list[dict] | None) -> dict | None:
     models = detected_model_keys(query)
     want_colors = _color_tokens(query)
     q_soft = "softshell" in models or "alpha softshell" in models or "bravo softshell" in models
+    q_no_hood = bool(re.search(r"без\s+капюш", query or "", re.I))
 
     def _name(row: dict) -> str:
         return _fold_model_text(row.get("name") or "")
@@ -414,6 +483,14 @@ def pick_best_product(query: str, rows: list[dict] | None) -> dict | None:
             return 0
         have = _row_color_tokens(row)
         return 10 if want_colors & have else -5
+
+    def _hood_score(row: dict) -> int:
+        nm = row.get("name") or ""
+        no_hood = bool(re.search(r"без\s+капюш", nm, re.I))
+        if q_no_hood:
+            return 5 if no_hood else -3
+        # За замовчуванням — звичайна кофта з капюшоном, не «без капюшону»
+        return -8 if no_hood else 0
 
     candidates: list[tuple[int, dict]] = []
     if models:
@@ -438,7 +515,7 @@ def pick_best_product(query: str, rows: list[dict] | None) -> dict | None:
                     token = "wolf" if model == "wolfhart" else model
                     hit = token in nm
                 if hit:
-                    candidates.append((20 + _color_score(row), row))
+                    candidates.append((20 + _color_score(row) + _hood_score(row), row))
         if not candidates:
             for model in models:
                 token = "wolf" if model == "wolfhart" else model.split()[0]
@@ -447,10 +524,10 @@ def pick_best_product(query: str, rows: list[dict] | None) -> dict | None:
                         # не тягнути softshell-штани, якщо клієнт не просив softshell
                         if "softshell" in _name(row) and not q_soft and token in ("alpha", "bravo"):
                             continue
-                        candidates.append((10 + _color_score(row), row))
+                        candidates.append((10 + _color_score(row) + _hood_score(row), row))
     else:
         for row in rows:
-            candidates.append((_color_score(row), row))
+            candidates.append((_color_score(row) + _hood_score(row), row))
 
     if not candidates:
         return rows[0]
@@ -507,19 +584,54 @@ def message_hints(text: str, draft: dict | None = None) -> str | None:
     hints: list[str] = []
     draft = draft or {}
     parsed = sizing.parse_measurements(text)
+    letter_now = extract_size_preference(text) or extract_size(text)
     # Спочатку заміри — навіть якщо в історії є SIZE_HELP.
-    if parsed.get("complete"):
+    # Але явна літера («56 (xxl)», «2xxl») важливіша за голий UA.
+    if parsed.get("complete") and not (
+        letter_now and (parsed.get("ua_size") or not (parsed.get("height_cm") and parsed.get("weight_kg")))
+    ):
         return (
             "У повідомленні є зріст/вага або UA-розмір. Обов’язково виклич suggest_size "
             "і відповідай майже дослівно полем say. Не проси зріст/вагу знову."
         )
+    if letter_now and parsed.get("ua_size") and not (parsed.get("height_cm") and parsed.get("weight_kg")):
+        hints.append(
+            f"Клієнт дав UA {parsed['ua_size']} і літеру {letter_now} — бери {letter_now} "
+            "(suggest_size з text=повідомлення). Не підміняй таблицею UA."
+        )
     has_items = bool(draft.get("items"))
-    # Уже є конкретна модель (WOLFHART тощо) — не пропонуй знову Softshell / CAT_*
     interest = (draft.get("interest_product_name") or "")
+    color_toks = _color_tokens(text)
+    # Очікування — до lock на оформлення
+    if re.search(
+        r"очіку\w+|чекатиму|буду\s+чекат|напиш\w+\s+коли|як\s+з.?явит|повідомт\w+",
+        t,
+        re.I,
+    ):
+        return (
+            "Клієнт чекає (колір/розмір) — підтверди очікування, pause: не оформлюй інший колір "
+            "і не проси ПІБ зараз."
+        )
+    # Уже є конкретна модель (WOLFHART тощо) — не пропонуй знову Softshell / CAT_*
     if draft.get("interest_product_id") and re.search(
         r"wolf|bravo|delta|zulu|charlie|alpha", interest, re.I
     ):
-        sz = draft.get("fit_size") or ""
+        sz = letter_now or draft.get("fit_size") or ""
+        # Колір змінився — не lock на старий SKU (олива vs чорна)
+        if color_toks and not (color_toks & _row_color_tokens({"name": interest})):
+            color_ua = {"black": "чорний", "olive": "олива", "blue": "синій", "grey": "сірий"}
+            want = ", ".join(color_ua.get(c, c) for c in sorted(color_toks))
+            return (
+                f"У чернетці була {interest}, але клієнт зараз просить колір {want}"
+                + (f", розмір {sz}" if sz else "")
+                + ". resolve_products під цей колір тієї ж моделі + check_stock. "
+                "Не оформлюй старий колір і не кажи «немає в базі» без перевірки."
+            )
+        if letter_now and letter_now != draft.get("fit_size"):
+            return (
+                f"У чернетці {interest}, клієнт щойно обрав розмір {letter_now}. "
+                "fit_size=цей розмір, check_stock, далі оформлення. Не питай зріст знову."
+            )
         return (
             f"У чернетці вже модель {interest}"
             + (f", розмір {sz}" if sz else "")
@@ -589,8 +701,17 @@ def message_hints(text: str, draft: dict | None = None) -> str | None:
     )
     if size:
         hints.append(
-            f"У повідомленні згадано розмір {size}: збережи fit_size={size!r} (явний вибір клієнта "
-            f"важливіший за підбір зі зросту/ваги), check_stock / find_products_by_size."
+            f"У повідомленні згадано розмір {size} (описки вже зведені до канону): "
+            f"збережи fit_size={size!r} — явний вибір важливіший за UA/зріст-вагу; check_stock."
+        )
+    # Колір — щоб LLM не оформлював стару оливу замість чорної
+    if color_toks:
+        color_ua = {"black": "чорний", "olive": "олива", "blue": "синій", "grey": "сірий"}
+        want = ", ".join(color_ua.get(c, c) for c in sorted(color_toks))
+        cur = (draft.get("interest_product_name") or "")
+        hints.append(
+            f"Клієнт про колір: {want}. resolve_products саме під цей колір тієї ж моделі "
+            f"(зараз у чернетці: {cur or '—'}). Не кажи «немає», поки check_stock/каталог не перевірив."
         )
     if re.search(r"pay_full|pay_cod|післяплат|накладен|при отриманн|онлайн оплат", t):
         return (

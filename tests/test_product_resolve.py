@@ -35,3 +35,37 @@ def test_pick_best_skips_softshell_for_plain_alpha():
     for q in ("хочу альфу", "альфа", "беру Alpha"):
         pick = inventory.pick_best_product(q, fake)
         assert pick and pick["product_id"] == 21, q
+
+
+def test_zulu_black_not_bez_kapyushonu_and_color_switch():
+    """Olive → чорна: звичайна ZULU чорна, не «без капюшону»; 2XL є."""
+    from app import agent
+
+    rows = inventory.resolve_products("ZULU чорний", limit=8).get("products") or []
+    assert rows
+    pick = inventory.pick_best_product("ZULU чорний", rows)
+    assert pick
+    name = (pick.get("name") or "").lower()
+    assert "zulu" in name or "зулу" in name
+    assert "чорн" in name
+    assert "без капюш" not in name
+
+    d = {
+        "interest_product_id": 72,
+        "interest_product_name": "Флісова кофта ZULU — Олива (Сота)",
+        "fit_size": "2XL",
+        "size_source": "customer",
+        "items": [{
+            "product_id": 72,
+            "name": "Флісова кофта ZULU — Олива (Сота)",
+            "size": "2XL",
+            "price": 1599,
+            "quantity": 1,
+        }],
+    }
+    switched = agent._maybe_switch_color_sku(d, "Чорна !!! 2xxl (56розмір)")
+    assert switched.get("interest_product_id") == 65
+    assert "чорн" in (switched.get("interest_product_name") or "").lower()
+    assert "без капюш" not in (switched.get("interest_product_name") or "").lower()
+    stock = inventory._local_size_stock(65, "2XL", 1)
+    assert stock and stock.get("can_order") is True

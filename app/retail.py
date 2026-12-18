@@ -34,9 +34,9 @@ _INTENTS = (
     )),
     ("stock_ask", re.compile(
         r"є\s+в\s+наявност|чи\s+є\s+(?:розмір|мій)|залишок|(?<!\w)наявн|"
-        r"чи\s+є\s+(?:розмір\s+)?(?:XS|S|M|L|XL|XXL|2XL|3XL|4XL)\b|"
-        r"є\s+(?:розмір\s+)?(?:XS|S|M|L|XL|XXL|2XL|3XL|4XL)\b|"
-        r"розмір\s+(?:XS|S|M|L|XL|XXL|2XL|3XL|4XL)\b.{0,20}(?:є|маєте|наяв)",
+        r"чи\s+є\s+(?:розмір\s+)?(?:XS|S|M|L|XL|XXL|2XXL|2XL|3XXL|3XL|4XXL|4XL)\b|"
+        r"є\s+(?:розмір\s+)?(?:XS|S|M|L|XL|XXL|2XXL|2XL|3XXL|3XL|4XXL|4XL)\b|"
+        r"розмір\s+(?:XS|S|M|L|XL|XXL|2XXL|2XL|3XXL|3XL|4XXL|4XL)\b.{0,20}(?:є|маєте|наяв)",
         re.I,
     )),
     ("photo_ask", re.compile(
@@ -203,10 +203,10 @@ _EXCHANGE_HOWTO = re.compile(
     r"что\s+я\s+должна\s+сделать|що\s+я\s+маю\s+зробити",
     re.I,
 )
-# Латиниця + кирилиця (клієнти пишуть «М», «ХЛ»)
+# Латиниця + кирилиця + описки (2xxl, хххл…)
 _SIZE_LETTER = (
-    r"7XL|6XL|5XL|4XL|3XL|2XL|XXL|XL|XS|"
-    r"[SМмSs]|[MМм]|[LЛл]|[ХX]{1,4}[ЛLл]|[5-7][ХX]?[ЛLл]"
+    r"7XXL|7XL|6XXL|6XL|5XXL|5XL|4XXL|4XL|3XXL|3XL|2XXL|2XL|XXXXL|XXXL|XXL|XL|XS|"
+    r"[SМмSs]|[MМм]|[LЛл]|[ХX]{1,5}[ЛLл]|[2-7][ХX]{1,5}[ЛLл]?"
 )
 _EXCHANGE_TARGET = re.compile(
     r"(?:обмін|обмен|оомен|обміня\w*|обменя\w*).{0,48}?"
@@ -232,8 +232,12 @@ _SIZE_TOO_BIG = re.compile(
     re.I,
 )
 _RECEIVED_LETTER = re.compile(
-    r"(?:размер|розмір)\s*[:=]?\s*(7XL|6XL|5XL|XS|S|M|L|XL|XXL|2XL|3XL|4XL)\b"
-    r"|(?:прислав|прислал|отправлен|відправл)\w*.{0,30}\b(7XL|6XL|5XL|XS|S|M|L|XL|XXL|2XL|3XL|4XL)\b",
+    r"(?:размер|розмір)\s*[:=]?\s*"
+    r"(7XXL|7XL|6XXL|6XL|5XXL|5XL|4XXL|4XL|3XXL|3XL|2XXL|2XL|XXXXL|XXXL|XXL|XL|XS|S|M|L|"
+    r"[ХX]{1,5}[ЛL]|[2-7][ХX]{1,5}[ЛL]?)\b"
+    r"|(?:прислав|прислал|отправлен|відправл)\w*.{0,30}\b"
+    r"(7XXL|7XL|6XXL|6XL|5XXL|5XL|4XXL|4XL|3XXL|3XL|2XXL|2XL|XXXXL|XXXL|XXL|XL|XS|S|M|L|"
+    r"[ХX]{1,5}[ЛL]|[2-7][ХX]{1,5}[ЛL]?)\b",
     re.I,
 )
 
@@ -610,15 +614,25 @@ _SIZE_SKIP = re.compile(
     r"не\s+потрібн|не\s+треба|не\s+надо|"
     r"знаю\s+розмір|впевнен\w*\s+у\s+розмір|певн\w*\s+у\s+розмір|"
     r"в\s+певн\w*\s+у\s+розмір|свій\s+розмір\s+знаю|"
-    r"розмір\s+[smlx\d]|беру\s+[smlx]",
+    r"беру\s+[smlx]\b",
     re.I,
 )
 
 
 def is_size_skip(text: str) -> bool:
-    """Клієнт відмовляється від підбору за зростом/вагою — знає розмір."""
+    """Клієнт відмовляється від підбору за зростом/вагою — знає розмір.
+
+    Не плутати з «Розмір 56 (xxl)» / «розмір M» — там уже є вибір.
+    """
     t = (text or "").strip()
     if not t or len(t) > 160:
+        return False
+    from . import inventory
+
+    # Уже назвав літеру / UA+літеру — це вибір, не skip
+    if inventory.extract_size_preference(t) or inventory.extract_size(t):
+        return False
+    if re.search(r"(?:розмір|размер)\s*(?:[:=\-]?\s*)?(?:4[4-9]|5[0-9]|6[0-6])\b", t, re.I):
         return False
     return bool(_SIZE_SKIP.search(t))
 

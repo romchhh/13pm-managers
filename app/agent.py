@@ -1154,6 +1154,28 @@ async def _tool(name: str, args: dict, conv: dict, inbound_mid: str | None, turn
             weight = args.get("weight_kg")
             ua = args.get("ua_size")
             raw = (args.get("text") or "").strip()
+            # Явна літера / описка в тексті («56 (xxl)», «2xxl») важливіша за UA-таблицю
+            if raw:
+                from_text = sizing.suggest_from_text(raw)
+                letter = inventory.extract_size_preference(raw) or inventory.extract_size(raw)
+                if letter and from_text.get("size_source") == "customer":
+                    _remember_fit(conv_id, size=letter, source="customer")
+                    draft_now = db.get_draft(conv_id)
+                    has_item = bool(draft_now.get("items"))
+                    return {
+                        "ok": True,
+                        "size": letter,
+                        "alt": None,
+                        "confidence": "high",
+                        "reason": from_text.get("reason") or f"клієнт вказав {letter}",
+                        "out_of_range": False,
+                        "say": style.size_ok(letter, with_product=has_item),
+                        "next": (
+                            f"Розмір {letter} — явний вибір клієнта (описки вже нормалізовано). "
+                            "Не підміняй UA-таблицею. check_stock, далі оформлення."
+                        ),
+                        "parsed": from_text.get("parsed"),
+                    }
             if raw and (height is None or weight is None or ua is None):
                 parsed = sizing.parse_measurements(raw)
                 height = height if height is not None else parsed.get("height_cm")
@@ -1225,9 +1247,11 @@ async def _tool(name: str, args: dict, conv: dict, inbound_mid: str | None, turn
                     view["price_source"] = "site"
             return {"local": view, "remote": remote, "say": "Якщо remote.price є — називай його, не стару ціну з пам'яті."}
         if name == "check_stock":
+            raw_size = args.get("size")
+            ns = inventory.normalize_size(raw_size) if raw_size else None
             return await inventory.check_stock(
                 int(args["product_id"]),
-                args.get("size"),
+                ns or raw_size,
                 int(args.get("quantity") or 1),
             )
         if name == "lookup_order":
@@ -1318,8 +1342,9 @@ def _percents(text: str) -> set[str]:
 
 async def _prefetch(text: str) -> str:
     """Свіжі картки і наявність до генерації, щоб модель не дописувала цифри з пам'яті."""
-    size = inventory.extract_size(text)
+    size = inventory.extract_size_preference(text) or inventory.extract_size(text)
     fit = sizing.suggest_from_text(text)
+    color_toks = inventory._color_tokens(text or "")
     try:
         pack = knowledge.lookup(text)
     except Exception:
@@ -1330,12 +1355,30 @@ async def _prefetch(text: str) -> str:
     asks_price = bool(re.search(r"цін|скільки\s+кошт|скільки\s+варт|грн", text or "", re.I))
     asks_photo = bool(re.search(r"\bфото\b|покажи|вигляд", text or "", re.I))
     asks_compare = bool(re.search(r"різниц|чим\s+відріз|порівня|що\s+краще", text or "", re.I))
-    if not products and not asks_list and not fit.get("ok") and not (asks_price or asks_photo or asks_compare):
+    asks_color = bool(color_toks)
+    if (
+        not products
+        and not asks_list
+        and not fit.get("ok")
+        and not (asks_price or asks_photo or asks_compare or asks_color or size)
+    ):
         return ""
     lines = [
         "Перевірені факти цього повідомлення. Називай лише ці цифри.",
         "Не змішуй ціну і тканину різних моделей. Таблиці в сантиметрах немає — не вигадуй її.",
     ]
+    if size:
+        lines.append(
+            f"Клієнт назвав розмір (після нормалізації описок): {size}. "
+            "Це його вибір — не підміняй UA-таблицею."
+        )
+    if color_toks:
+        color_ua = {"black": "чорний", "olive": "олива", "blue": "синій", "grey": "сірий"}
+        want = ", ".join(color_ua.get(c, c) for c in sorted(color_toks))
+        lines.append(
+            f"Клієнт просить колір: {want}. Шукай/перевіряй саме цей колір тієї ж моделі; "
+            "не навʼязуй інший з чернетки."
+        )
     if fit.get("ok") and (fit.get("size") or fit.get("out_of_range")):
         parsed = fit.get("parsed") or {}
         bits = []
@@ -1345,13 +1388,22 @@ async def _prefetch(text: str) -> str:
             bits.append(f"{parsed['weight_kg']} кг")
         if parsed.get("ua_size"):
             bits.append(f"UA {parsed['ua_size']}")
-        lines.append("Підбір розміру (логіка менеджерів 13pm): " + ", ".join(bits))
-        if fit.get("size"):
+        if fit.get("size_source") == "customer":
+            lines.append(
+                f"Явна літера клієнта: {fit['size']}"
+                + (f" (поруч {', '.join(bits)})" if bits else "")
+                + " — бери її, не таблицю UA."
+            )
+        elif bits:
+            lines.append("Підбір розміру (логіка менеджерів 13pm): " + ", ".join(bits))
+        if fit.get("size") and fit.get("size_source") != "customer":
             lines.append(f"Рекомендований розмір: {fit['size']}" + (f", альтернатива {fit['alt']}" if fit.get("alt") else ""))
             lines.append("Перед обіцянкою наявності перевір цю літеру check_stock або find_products_by_size.")
+        elif fit.get("size"):
+            lines.append("Перед обіцянкою наявності — check_stock на цю літеру.")
         if fit.get("out_of_range"):
             lines.append(fit.get("say") or "Розмір поза рядом 4XL — не обіцяй наявність.")
-        if not products and not asks_list:
+        if not products and not asks_list and not asks_color:
             return "\n".join(lines)
     if asks_list:
         found = inventory.find_products_by_size(size, text, 8)
@@ -1477,6 +1529,78 @@ async def _escalate(
             channel=conv.get("channel"),
         )
     return sent
+
+
+_COLOR_PREF_RE = re.compile(
+    r"(?:колір|цвет)\s*[:=]?\s*(олива|olive|чорн\w*|black|син\w*|blue|хакі|khaki)|"
+    r"\b(олива|olive)\b|"
+    r"потріб\w*\s+(?:колір\s+)?(олива|olive|чорн\w*|black)|"
+    r"(?:^|[!\s?.,])(чорн\w*|black|син\w*)(?:\s*[!?.]*)?(?:\s|$)|"
+    r"можна\s+(чорн\w*|олива|olive|black)|"
+    r"а\s+можна\s+(чорн\w*|олива|olive)|"
+    r"очіку\w*\s+на\s+(чорн\w*|олива|olive|син\w*)",
+    re.I,
+)
+
+
+def _normalize_color_label(raw: str) -> str:
+    color = (raw or "").strip()
+    color = re.sub(r"чорн\w*", "чорний", color, flags=re.I)
+    color = re.sub(r"син\w*", "синій", color, flags=re.I)
+    color = re.sub(r"\bolive\b", "олива", color, flags=re.I)
+    color = re.sub(r"\bblack\b", "чорний", color, flags=re.I)
+    return color
+
+
+def _detect_color_pref(text: str | None) -> str | None:
+    m = _COLOR_PREF_RE.search(text or "")
+    if not m:
+        return None
+    raw = next((g for g in m.groups() if g), None)
+    return _normalize_color_label(raw) if raw else None
+
+
+def _maybe_switch_color_sku(draft: dict | None, text: str) -> dict:
+    """Якщо клієнт просить інший колір — перемкнути interest на відповідний SKU."""
+    from . import draft_ops
+
+    d = dict(draft or {})
+    color = _detect_color_pref(text)
+    if not color:
+        return d
+    if not (d.get("interest_product_id") or d.get("items")):
+        d["color_pref"] = color
+        return d
+    d["color_pref"] = color
+    base_name = d.get("interest_product_name") or ""
+    if not base_name and d.get("items") and isinstance(d["items"][0], dict):
+        base_name = d["items"][0].get("name") or ""
+    low = base_name.lower()
+    if "zulu" in low or "зулу" in low:
+        model = "ZULU"
+    elif "charlie" in low or "чарлі" in low:
+        model = "CHARLIE"
+    elif "alpha" in low or "альф" in low:
+        model = "ALPHA"
+    elif "wolf" in low:
+        model = "WOLFHART"
+    else:
+        model = (base_name.split("—")[0] if base_name else "").strip() or "кофта"
+    q = f"{model} {color}"
+    found = inventory.resolve_products(q, limit=8)
+    rows = found.get("products") or []
+    if rows and not re.search(r"без\s+капюш", text or "", re.I):
+        filtered = [r for r in rows if not re.search(r"без\s+капюш", r.get("name") or "", re.I)]
+        if filtered:
+            rows = filtered
+    if not rows:
+        return d
+    pick = inventory.pick_best_product(q, rows) or rows[0]
+    # Не стрибати на іншу модель (ZULU → CHARLIE), лише колір
+    pick_name = (pick.get("name") or "").lower()
+    if model == "ZULU" and "zulu" not in pick_name and "зулу" not in pick_name:
+        return d
+    return draft_ops.apply_product_pick(d, pick, size=d.get("fit_size"))
 
 
 def _remember_fit(
@@ -1875,9 +1999,9 @@ async def _try_product_from_context(
 
     # Літера в повідомленні («чи є M?») — одразу наявність, без зріст/вага
     if not size:
-        sm = re.search(r"(?<![A-Za-z])(4XL|3XL|2XL|XXL|XL|XS|S|M|L)(?![A-Za-z])", inbound, re.I)
-        if sm and not re.search(r"трафик|трафік|копия|group", inbound, re.I):
-            size = inventory.normalize_size(sm.group(1))
+        size_guess = inventory.extract_size(inbound)
+        if size_guess and not re.search(r"трафик|трафік|копия|group", inbound, re.I):
+            size = size_guess
 
     async def _apply_fit_and_stock(fit: dict) -> dict | None:
         if fit.get("out_of_range"):
@@ -2556,11 +2680,45 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
             ),
         )
         return {"handled": True}
+    # «Знаю розмір» без літери — просимо літеру. Якщо літера вже є — нижче size_pref.
+    # «Не потрібно» після відмови від замовлення — не питать літеру знову.
     if retail.is_size_skip(text) and (
         automation.recently_asked_measurements(history)
         or draft_early.get("meta_asked_size")
         or _bot_asked_measurements(history)
     ):
+        already = inventory.extract_size_preference(text) or inventory.extract_size(text)
+        if already and not sizing.letter_out_of_range(already):
+            from . import draft_ops as _draft_ops_skip
+
+            _remember_fit(conv["id"], size=already, source="customer")
+            draft_early = _draft_ops_skip.reconcile_and_save(
+                conv["id"], history=history, inbound_text=text
+            )
+            draft_early = _maybe_switch_color_sku(draft_early, text or "")
+            db.save_draft(conv["id"], draft_early)
+            if draft_early.get("interest_product_id") or (draft_early.get("items") or []):
+                await _reply_size_availability(conv, already, draft_early, allow_cross_sell=False)
+            else:
+                await _send_customer_message(
+                    conv,
+                    (style.PHRASES.get("size_already_known") or "Розмір {size} прийняв 👌").format(
+                        size=already
+                    ),
+                    quick_replies=style.PRODUCT_QUICK,
+                )
+            return {"handled": True}
+        if draft_early.get("pause_sales") or humanize.inbound_situation(text) == "order_decline":
+            draft_early["pause_sales"] = True
+            db.save_draft(conv["id"], draft_early)
+            await _send_customer_message(conv, humanize.order_decline_reply(draft_early))
+            return {"handled": True}
+        if re.search(r"не\s+потрібн|не\s+треба|не\s+надо", text or "", re.I):
+            # Відмова, не «знаю свій розмір»
+            draft_early["pause_sales"] = True
+            db.save_draft(conv["id"], draft_early)
+            await _send_customer_message(conv, humanize.order_decline_reply(draft_early))
+            return {"handled": True}
         await _send_customer_message(
             conv,
             style.PHRASES.get("size_letter_ask")
@@ -2620,7 +2778,19 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
         if manager_last:
             return {"handled": True}
         if situation == "waitlist":
-            body = humanize.waitlist_reply()
+            # колір з повідомлення («очікую на чорну»)
+            cm = re.search(
+                r"(?:на\s+)?(чорн\w*|олива|olive|black|син\w*|хакі)",
+                text or "",
+                re.I,
+            )
+            if cm:
+                color = cm.group(1)
+                color = re.sub(r"чорн\w*", "чорний", color, flags=re.I)
+                color = re.sub(r"син\w*", "синій", color, flags=re.I)
+                draft_early["color_pref"] = color
+                db.save_draft(conv["id"], draft_early)
+            body = humanize.waitlist_reply(draft_early)
         elif situation == "later":
             body = humanize.later_reply()
         else:
@@ -2687,6 +2857,11 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
         )
         return {"handled": True}
 
+    # Колір у тому ж повідомленні, що й розмір («Чорна !!! 2xxl») — спочатку SKU
+    draft_early = _maybe_switch_color_sku(draft_early, text or "")
+    if draft_early.get("color_pref"):
+        db.save_draft(conv["id"], draft_early)
+
     # «Потрібна S» — одразу наявність, до nudge «Кидайте два числа»
     size_pref_early = inventory.extract_size_preference(text or "")
     if (
@@ -2698,6 +2873,9 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
         draft_early = draft_ops.reconcile_and_save(
             conv["id"], history=history, inbound_text=text
         )
+        # після reconcile знову підтягнути колір (reconcile може повернути оливу з історії)
+        draft_early = _maybe_switch_color_sku(draft_early, text or "")
+        db.save_draft(conv["id"], draft_early)
         if draft_early.get("interest_product_id") or (draft_early.get("items") or []):
             await _reply_size_availability(
                 conv, size_pref_early, draft_early, allow_cross_sell=False
@@ -2712,6 +2890,33 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
             quick_replies=style.PRODUCT_QUICK,
         )
         return {"handled": True}
+
+    # «Розмір 56» / «размер 54» без літери — одразу UA→літера, не LLM
+    ua_alone = sizing.parse_measurements(text or "").get("ua_size")
+    if (
+        ua_alone
+        and not inventory.extract_size_preference(text or "")
+        and not re.search(r"цін|цена|скільки|фото", text or "", re.I)
+        and (draft_early.get("interest_product_id") or (draft_early.get("items") or []))
+        and len((text or "").strip()) < 80
+    ):
+        fit_ua = sizing.recommend(ua_size=int(ua_alone))
+        if fit_ua.get("out_of_range"):
+            draft_early["out_of_range_notified"] = True
+            draft_early["pause_sales"] = True
+            db.save_draft(conv["id"], draft_early)
+            await _send_customer_message(conv, fit_ua.get("say") or style.PHRASES["size_too_big"])
+            return {"handled": True}
+        if fit_ua.get("size"):
+            _remember_fit(conv["id"], size=fit_ua["size"], source="customer")
+            draft_early = db.get_draft(conv["id"])
+            draft_early["ua_size"] = ua_alone
+            draft_early["size_source"] = "customer"
+            db.save_draft(conv["id"], draft_early)
+            await _reply_size_availability(
+                conv, fit_ua["size"], draft_early, allow_cross_sell=False
+            )
+            return {"handled": True}
 
     # «Яка ціна» / «яка цена» / «54 розмір, ціна?» — цифра з картки; UA-розмір одразу
     price_ask = re.search(
@@ -3034,47 +3239,81 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
     if exchange_hit:
         return exchange_hit
 
-    # «Потрібна колір олива» — не size-nudge, а підтвердити колір
+    # «Чорна !!!» / зміна кольору — не плутати з ярликом [olive] у рекламі
     draft_color = db.get_draft(conv["id"])
-    color_m = re.search(
-        r"(?:колір|цвет)\s*[:=]?\s*(олива|olive|чорн\w*|black|син\w*|blue|хакі|khaki)|"
-        r"\b(олива|olive)\b|"
-        r"потріб\w*\s+(?:колір\s+)?(олива|olive|чорн\w*|black)",
-        text or "",
-        re.I,
-    )
-    if color_m and (draft_color.get("interest_product_id") or draft_color.get("items")):
-        color = next((g for g in color_m.groups() if g), "обраний")
-        color = re.sub(r"чорн\w*", "чорний", color, flags=re.I)
-        draft_color["color_pref"] = color
-        db.save_draft(conv["id"], draft_color)
-        # Спробувати підтягнути олива-варіант з каталогу
-        q = f"{draft_color.get('interest_product_name') or ''} {color}"
-        found = inventory.resolve_products(q, limit=5)
-        rows = found.get("products") or []
-        if rows:
-            pick = inventory.pick_best_product(q, rows) or rows[0]
-            from . import draft_ops
-            draft_color = draft_ops.apply_product_pick(
-                draft_color, pick, size=draft_color.get("fit_size")
-            )
-            db.save_draft(conv["id"], draft_color)
-        sz = draft_color.get("fit_size")
-        if sz:
-            await _send_customer_message(
-                conv,
-                (style.PHRASES.get("color_ack_sized") or "Так, {color} 👌 Розмір {size} є. Бажаєте оформити?").format(
-                    color=color, size=sz
-                ),
-            )
+    color = _detect_color_pref(text)
+    if color and (draft_color.get("interest_product_id") or draft_color.get("items")):
+        interest_nm = draft_color.get("interest_product_name") or ""
+        want_cols = inventory._color_tokens(text or "")
+        have_cols = inventory._row_color_tokens({"name": interest_nm})
+        color_is_change = bool(want_cols and not (want_cols & have_cols))
+        # Ярлик реклами з тим самим кольором / перший вибір моделі — не color-ack
+        ad_same_color = bool(_PRODUCT_MENTION.search(text or "")) and not color_is_change
+        if ad_same_color:
+            color = None  # fall through до product/size
         else:
-            await _send_customer_message(
-                conv,
-                (style.PHRASES.get("color_ack") or "Так, колір {color} є 👌 Напишіть зріст і вагу.").format(
-                    color=color
-                ),
-            )
-        return {"handled": True}
+            sz_in = inventory.extract_size_preference(text or "") or inventory.extract_size(text or "")
+            fit_msg = sizing.suggest_from_text(text or "")
+            if sz_in and not sizing.letter_out_of_range(sz_in):
+                draft_color["fit_size"] = sz_in
+                draft_color["size_source"] = "customer"
+            elif fit_msg.get("ok") and fit_msg.get("size") and not fit_msg.get("out_of_range"):
+                draft_color["fit_size"] = fit_msg["size"]
+                draft_color["size_source"] = fit_msg.get("size_source") or "measured"
+                parsed_c = fit_msg.get("parsed") or {}
+                if parsed_c.get("height_cm"):
+                    draft_color["height_cm"] = parsed_c["height_cm"]
+                if parsed_c.get("weight_kg"):
+                    draft_color["weight_kg"] = parsed_c["weight_kg"]
+            if color_is_change:
+                draft_color = _maybe_switch_color_sku(draft_color, text or "")
+            db.save_draft(conv["id"], draft_color)
+            sz = draft_color.get("fit_size")
+            pid = draft_color.get("interest_product_id")
+            if not pid and (draft_color.get("items") or []):
+                it0 = draft_color["items"][0]
+                if isinstance(it0, dict):
+                    pid = it0.get("product_id")
+            stock_ok = None
+            if pid and sz:
+                try:
+                    st = await inventory.check_stock(int(pid), sz, 1)
+                    stock_ok = bool(st.get("can_order"))
+                except Exception:
+                    stock_ok = None
+            elif pid and color_is_change:
+                stock_ok = True
+            pname = draft_color.get("interest_product_name") or ""
+            if not color_is_change and not sz:
+                color = None  # нічого нового — далі звичайний шлях
+            elif stock_ok is False:
+                await _send_customer_message(
+                    conv,
+                    f"На жаль, {color}"
+                    + (f" у {sz}" if sz else "")
+                    + " зараз немає"
+                    + (f" на «{pname}»" if pname else "")
+                    + ". Можу записати в очікування або підказати інший колір 👌",
+                )
+                return {"handled": True}
+            elif sz and stock_ok:
+                draft_color["stock_ok"] = True
+                db.save_draft(conv["id"], draft_color)
+                await _send_customer_message(
+                    conv,
+                    (style.PHRASES.get("color_ack_sized") or "Так, {color} 👌 Розмір {size} є. Бажаєте оформити?").format(
+                        color=color, size=sz
+                    ),
+                )
+                return {"handled": True}
+            elif color_is_change:
+                await _send_customer_message(
+                    conv,
+                    (style.PHRASES.get("color_ack") or "Так, колір {color} є 👌 Напишіть зріст і вагу.").format(
+                        color=color
+                    ),
+                )
+                return {"handled": True}
 
     inbound_text = (text or "").strip()
     inbound_fit = sizing.suggest_from_text(inbound_text)
@@ -3190,11 +3429,22 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
             keep_bot=True,
         )
         return {"handled": True}
-    known_size = (
-        fit_early.get("size") if fit_early.get("ok") and not fit_early.get("out_of_range") else None
-    )
-    if not fit_early.get("out_of_range"):
-        known_size = known_size or draft_now.get("fit_size")
+    # Явна літера клієнта в чернетці важливіша за UA зі старої історії («56→3XL»)
+    known_size = None
+    if draft_now.get("size_source") == "customer" and draft_now.get("fit_size"):
+        known_size = draft_now.get("fit_size")
+    elif fit_early.get("ok") and not fit_early.get("out_of_range") and fit_early.get("size"):
+        # свіжий текст з літерою (size_source=customer) — ок; UA з історії — ні
+        if fit_early.get("size_source") == "customer" or inbound_parsed.get("complete"):
+            # complete заміри в цьому inbound — можна; UA-only з recent_user без inbound — ні
+            if inbound_parsed.get("height_cm") and inbound_parsed.get("weight_kg"):
+                known_size = fit_early.get("size")
+            elif inbound_parsed.get("ua_size") and not draft_now.get("fit_size"):
+                known_size = fit_early.get("size")
+            elif fit_early.get("size_source") == "customer":
+                known_size = fit_early.get("size")
+    if not known_size and not fit_early.get("out_of_range"):
+        known_size = draft_now.get("fit_size")
 
     # Клієнт явно обрав літеру («Я думаю L») — перебиває XL зі зросту/ваги
     size_pref = inventory.extract_size_preference(inbound_text)
@@ -3280,12 +3530,7 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
                 allow_duplicate_cta=True,
             )
             return {"handled": True}
-        sm = re.search(
-            r"\b(7XL|6XL|5XL|XS|S|M|L|XL|XXL|2XL|3XL|4XL|[5-7]ХЛ)\b",
-            inbound_text,
-            re.I,
-        )
-        sz = inventory.normalize_size(sm.group(1)) if sm else known_size
+        sz = inventory.extract_size(inbound_text) or known_size
         if sz and sizing.letter_out_of_range(sz):
             draft_now["out_of_range_notified"] = True
             draft_now["pause_sales"] = True

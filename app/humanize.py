@@ -56,7 +56,10 @@ _LATER = re.compile(
 )
 _WAITLIST = re.compile(
     r"повідомт\w+|напиш\w+\s+коли\s+з|як\s+буде.{0,24}розмір|"
-    r"буду\s+чекат|чекатиму|як\s+з.?явит",
+    r"буду\s+чекат|чекатиму|як\s+з.?явит|"
+    r"очіку\w+|подожд\w+|почека\w+|"
+    r"чека\w*\s+на\s+(?:чорн|олив|син|кольор|колір|размер|розмір)|"
+    r"тоді\s+очіку|ок\s+тоді\s+очіку",
     re.I,
 )
 # Образи / «відчепіться» / чорний список — далі бот мовчить
@@ -67,7 +70,8 @@ _HOSTILE = re.compile(
     r"чорн\w*\s+спис|черн\w*\s+спис|blacklist|"
     r"блок(ує|уете|ируе)|заблок|"
     r"не\s+пиш(іть|и)|відчеп|отстаньте|отвали|"
-    r"більше\s+не\s+(пиш|турб|дзвон)|enough|fuck\s+off|leave\s+me",
+    r"більше\s+не\s+(пиш|турб|дзвон)|enough|fuck\s+off|leave\s+me|"
+    r"🖕",
     re.I,
 )
 
@@ -126,8 +130,15 @@ def later_reply() -> str:
     return style.line("ack_soft")
 
 
-def waitlist_reply() -> str:
-    return "Добре 👌 Як зʼявиться ваш розмір — одразу напишемо."
+def waitlist_reply(draft: dict | None = None) -> str:
+    d = draft or {}
+    color = (d.get("color_pref") or "").strip()
+    if color:
+        return f"Добре 👌 Як зʼявиться {color} — одразу напишемо, нічого не оформлюємо."
+    size = (d.get("fit_size") or "").strip()
+    if size:
+        return f"Добре 👌 Як зʼявиться {size} — одразу напишемо, нічого не оформлюємо."
+    return "Добре 👌 Як зʼявиться — одразу напишемо, нічого зараз не оформлюємо."
 
 
 def price_decline_reply(draft: dict | None) -> str:

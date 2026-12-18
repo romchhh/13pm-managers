@@ -317,5 +317,63 @@ def test_size_exchange_detectors():
     assert retail.exchange_target_size(
         "Мне нужно оформить обмен на размер М\nКак это сделать??"
     ) == "M"
+
+
+def test_letter_beats_ua56_and_2xxl_typo():
+    """Ivan/ZULU: «Розмір 56 (xxl)» і «2xxl» не мають ставати 3XL."""
+    from app.inventory import extract_size, extract_size_preference, normalize_size
+    from app.humanize import inbound_situation, waitlist_reply
+
+    assert normalize_size("2XXL") == "2XL"
+    assert normalize_size("2ххл") == "2XL"
+    assert extract_size("2xxl") == "2XL"
+    assert extract_size_preference("Розмір 56 (xxl)") == "2XL"
+    assert extract_size_preference("Чорна !!! 2xxl (56розмір)") == "2XL"
+    s = sizing.suggest_from_text("Розмір 56 (xxl)")
+    assert s.get("size") == "2XL"
+    assert sizing.recommend(ua_size=56).get("size") == "2XL"
+    assert inbound_situation("Ок тоді очікую на чорну") == "waitlist"
+    assert inbound_situation("🖕🖕🖕") == "hostile"
+    assert "чорний" in waitlist_reply({"color_pref": "чорний"})
+    assert "не оформлюємо" in waitlist_reply({"color_pref": "чорний"})
+
+
+def test_size_typos_understood_without_patches():
+    """Клієнт описується — бот сам зводить до канону, без окремих if на кожну описку."""
+    from app.inventory import extract_size, extract_size_preference, normalize_size
+
+    cases = {
+        "2xxl": "2XL",
+        "2XXL": "2XL",
+        "2ххл": "2XL",
+        "2 ХХЛ": "2XL",
+        "2-хл": "2XL",
+        "2 хл": "2XL",
+        "2x": "2XL",
+        "2х": "2XL",
+        "xxl": "2XL",
+        "ХХЛ": "2XL",
+        "xxxL": "3XL",
+        "3xxl": "3XL",
+        "3хххл": "3XL",
+        "4 xL": "4XL",
+        "4ХЛ": "4XL",
+        "ХЛ": "XL",
+        "xl": "XL",
+        "XXXXL": "4XL",
+        "5хл": "5XL",
+        "Потрібна 2xxl": "2XL",
+        "Тоді давайте 2хл": "2XL",
+        "Розмір або XXXL": "3XL",
+        "Чорний колір, розмір XXL": "2XL",
+        "Мені потрібен 4xl, такий є?": "4XL",
+    }
+    for raw, want in cases.items():
+        assert normalize_size(raw) == want or extract_size(raw) == want, (raw, want)
+        got = extract_size(raw) or normalize_size(raw)
+        assert got == want, f"{raw!r} → {got!r}, want {want!r}"
+        if len(raw) < 40:
+            pref = extract_size_preference(raw)
+            assert pref == want, f"pref {raw!r} → {pref!r}"
     assert retail.is_size_exchange("костюм,,мне нужен оомен уже")
     assert retail.is_exchange_howto_ask("Сейчас, что я должна сделать??")

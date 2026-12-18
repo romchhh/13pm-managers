@@ -20,16 +20,16 @@ _UA = {
     50: "L",
     52: "XL",
     54: "2XL",
-    56: "3XL",
+    56: "2XL",  # менеджери 13pm: 56 ≈ XXL/2XL (не 3XL)
     58: "4XL",
     60: "4XL",
 }
 
 # UA-розмір лише з явним маркером, щоб «165/58» або «вага 65» не ставали розміром 58/65.
 _UA_SIZE = re.compile(
-    r"(?:розмір|р\.?\s*р\.?|роз)\s*[:=]?\s*(4[4-9]|5[0-9]|6[0-6])"
-    r"|(?<!\d)(4[4-9]|5[0-9]|6[0-6])\s*(?:мій\s+)?(?:розмір|р\.?\s*р\.?|роз)\b"
-    r"|(?<!\d)(4[4-9]|5[0-9]|6[0-6])\s*р(?:оз)?\.?(?:\b|$)",
+    r"(?:розмір|размер|р\.?\s*р\.?|роз)\s*[:=]?\s*(4[4-9]|5[0-9]|6[0-6])"
+    r"|(?<!\d)(4[4-9]|5[0-9]|6[0-6])\s*(?:мій\s+)?(?:розмір|размер|р\.?\s*р\.?|роз)\b"
+    r"|(?<!\d)(4[4-9]|5[0-9]|6[0-6])\s*р(?:оз|азмер)?\.?(?:\b|$)",
     re.I,
 )
 
@@ -396,9 +396,32 @@ def _out_of_range(reason: str, say: str) -> dict[str, Any]:
 
 
 def suggest_from_text(*texts: str) -> dict[str, Any]:
+    from . import inventory
+
     parsed = parse_measurements(*texts)
     waist = parsed.get("waist_cm")
     too_wide = bool(waist and waist >= 120)
+    blob = "\n".join(t for t in texts if t).strip()
+    # «Розмір 56 (xxl)» / «2xxl (56розмір)» — явна літера важливіша за UA→таблицю
+    letter_pref = inventory.extract_size_preference(blob) if blob else None
+    if not letter_pref and blob:
+        letter_pref = inventory.extract_size(blob)
+    if letter_pref and letter_pref in _SIZES and (
+        parsed.get("ua_size")
+        or re.search(r"[2-7]\s*[xх]{1,4}\s*[lл]|[xх]{2,4}\s*[lл]", blob, re.I)
+    ):
+        result = {
+            "ok": True,
+            "size": letter_pref,
+            "alt": None,
+            "confidence": "high",
+            "reason": f"клієнт вказав {letter_pref}",
+            "out_of_range": False,
+            "say": f"Беремо {letter_pref} 👌",
+            "parsed": parsed,
+            "size_source": "customer",
+        }
+        return result
     if parsed.get("oversized_ua"):
         result = _out_of_range(
             f"UA/EU {parsed['oversized_ua']} — поза рядом (макс ~60 / 4XL)",
@@ -434,12 +457,13 @@ def suggest_from_text(*texts: str) -> dict[str, Any]:
 
 
 def normalize_letter(raw: str | None) -> str | None:
-    if not raw:
+    """Делегує в inventory.normalize_size — один мозок для описок (2xxl→2XL)."""
+    from . import inventory
+
+    ns = inventory.normalize_size(raw)
+    if not ns:
         return None
-    value = str(raw).strip().upper().replace("Х", "X").replace("х", "X")
-    value = value.replace("XXL", "2XL").replace("XXXL", "3XL").replace("XXXXL", "4XL")
-    value = value.replace("Л", "L").replace("М", "M").replace("С", "S")
-    return value if value in _SIZES or value in ("XS", "5XL", "6XL", "7XL") else None
+    return ns if ns in _SIZES or ns in ("XS", "5XL", "6XL", "7XL") else None
 
 
 def oversized_size_question(text: str) -> dict[str, Any] | None:
@@ -482,8 +506,9 @@ def letter_out_of_range(size: str | None) -> bool:
     """5XL+ — поза наявним рядом (макс 4XL)."""
     if not size:
         return False
-    s = normalize_letter(size)
+    from . import inventory
+
+    s = inventory.normalize_size(size) or normalize_letter(size)
     if s in ("5XL", "6XL", "7XL"):
         return True
-    raw = str(size).strip().upper().replace("Х", "X").replace("х", "X")
-    return bool(re.match(r"[5-9]X?L$|[5-9]ХЛ$", raw, re.I))
+    return bool(re.match(r"[5-9]X?L$", (s or "").upper()))
