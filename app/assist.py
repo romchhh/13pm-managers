@@ -18,6 +18,12 @@ CLIENT_SILENT_FOLLOWUP_SEC = 30 * 60
 FOLLOWUP_COOLDOWN_SEC = 10 * 3600
 ASSIST_LOOKBACK_SEC = 36 * 3600
 ASSIST_POLL_SEC = 15  # бекап-цикл (основний таймер — точний sleep)
+BOT_UNANSWERED_SEC = 25
+BOT_UNANSWERED_LOOKBACK_SEC = 10 * 3600
+_PASSIVE_UNANSWERED = re.compile(
+    r"^(?:\[вкладення\]|клієнт надіслав фото.*|❤️|♥️|👍|🙏|👌|\.+)\s*$",
+    re.I,
+)
 
 _PHONE = re.compile(r"(?:\+?380|80|0)\d{9}\b|\b\d{10,12}\b")
 _NP = re.compile(
@@ -721,6 +727,56 @@ def list_assist_candidates(silent_sec: int | None = None) -> list[dict[str, Any]
             continue
         text = unanswered_client_text(history)
         if not text:
+            continue
+        out.append({
+            "conv": conv,
+            "text": text,
+            "inbound_ts": in_ts,
+            "inbound_mid": mid,
+        })
+    return out
+
+
+def list_bot_unanswered_candidates() -> list[dict[str, Any]]:
+    """Бекап: mode=bot, клієнт написав, вебхук не відповів (рестарт / пропущений sync)."""
+    from . import automation, humanize, meta as meta_api
+
+    cutoff = int(time.time()) - BOT_UNANSWERED_LOOKBACK_SEC
+    with db.conn() as c:
+        rows = c.execute(
+            "SELECT * FROM conversations WHERE last_message_at>=? AND mode='bot' "
+            "ORDER BY last_message_at DESC LIMIT 80",
+            (cutoff,),
+        ).fetchall()
+    out = []
+    now = time.time()
+    for row in rows:
+        conv = dict(row)
+        cid = conv["id"]
+        if cid in _inflight:
+            continue
+        if meta_api.window_status(conv.get("last_user_message_at")) != "open":
+            continue
+        history = db.list_messages(cid, limit=20)
+        silent, last_in = manager_still_silent(history)
+        if not silent or not last_in:
+            continue
+        in_ts = int(last_in.get("created_at") or 0)
+        age = now - in_ts
+        if age < BOT_UNANSWERED_SEC or age > BOT_UNANSWERED_LOOKBACK_SEC:
+            continue
+        if automation.page_or_manager_replied_after_inbound(history):
+            continue
+        mid = last_in.get("mid")
+        if already_assisted(cid, mid):
+            continue
+        text = unanswered_client_text(history)
+        if not text or _PASSIVE_UNANSWERED.match(text.strip()):
+            continue
+        sit = humanize.inbound_situation(text)
+        if sit in ("soft_ack", "later") and _last_out(history):
+            continue
+        if sit == "hostile" and (db.get_draft(cid) or {}).get("hostile_muted"):
             continue
         out.append({
             "conv": conv,

@@ -539,6 +539,15 @@ def resolve_products(query: str, limit: int = 6) -> dict:
     q = (query or "").strip()
     if not q:
         return {"ok": False, "error": "Порожній запит"}
+    # «1599, зараз діють знижки» без моделі інакше тягне CHARLIE з тією ж ціною
+    if not detected_model_keys(q) and not re.search(
+        r"штани|штан|куртк|кофт|худі|hoodie|softshell|софтшел|"
+        r"ремін|поло|кепк|панам|сороч|футбол|комплект|фліс|"
+        r"olive|олива|чорн|син",
+        q,
+        re.I,
+    ):
+        return {"ok": False, "error": "Немає назви моделі", "products": [], "say": ""}
     products = db.search_catalog_text(q, limit * 2)
     # Пошук уже відсортований. Додатковий rank за довжиною назви піднімав не той товар.
     ordered = []

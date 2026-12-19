@@ -173,6 +173,20 @@ async def lifespan(_: FastAPI):
                     for hit in assist.list_assist_candidates():
                         await run_silence_takeover(hit)
 
+                    for hit in assist.list_bot_unanswered_candidates():
+                        conv = hit["conv"]
+                        cid = conv["id"]
+                        if not assist.claim(cid):
+                            continue
+                        try:
+                            assist.mark_assisted(cid, hit.get("inbound_mid"))
+                            log.info("Bot unanswered catch-up → conv=%s", cid)
+                            await auto_reply(conv, hit["text"], settings)
+                        except Exception:
+                            log.exception("bot unanswered catch-up conv=%s", cid)
+                        finally:
+                            assist.release(cid)
+
                     for hit in assist.list_followup_candidates():
                         conv = hit["conv"]
                         try:

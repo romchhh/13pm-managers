@@ -315,6 +315,28 @@ def should_upgrade_interest(
     return False
 
 
+def latest_inbound_named_product(
+    history: list[dict] | None,
+    inbound_text: str | None = None,
+) -> dict | None:
+    """Найсвіжіша іменована модель з повідомлень клієнта (ярлик реклами теж)."""
+    blobs: list[str] = []
+    inbound = (inbound_text or "").strip()
+    if inbound:
+        blobs.append(inbound)
+    for m in reversed(history or []):
+        if m.get("direction") != "in":
+            continue
+        body = (m.get("text") or "").strip()
+        if body and body not in blobs:
+            blobs.append(body)
+    for blob in blobs:
+        pick = _resolve_named_from_text(blob)
+        if pick and product_score(pick.get("name") or "") >= 70:
+            return pick
+    return None
+
+
 def recover_interest_from_history(history: list[dict], draft: dict | None = None) -> dict:
     """Витягнути модель з найсвіжішого out («Бачу…» / Meta) якщо чернетка порожня/слабка."""
     d = dict(draft or {})
@@ -535,6 +557,16 @@ def reconcile_draft(
         _draft_product_label(d)
     ):
         d = recover_interest_from_history(history, d)
+    # Свіжий ярлик клієнта важливіший за стару сильнішу модель у історії
+    # (січневий WOLFHART не має перебивати вчорашні штани ALPHA).
+    latest = latest_inbound_named_product(history, inbound_text)
+    if latest:
+        cur_models = set(inventory.detected_model_keys(_draft_product_label(d)))
+        new_models = set(inventory.detected_model_keys(latest.get("name") or ""))
+        if cur_models and new_models and cur_models.isdisjoint(new_models):
+            d = apply_product_pick(d, latest, size=d.get("fit_size"))
+        elif not d.get("interest_product_id") and not d.get("items"):
+            d = apply_product_pick(d, latest, size=d.get("fit_size"))
 
     # 2) Розмір
     d = _reconcile_size(d, history, inbound_text)

@@ -3,6 +3,53 @@ from app import automation, retail, sizing
 from app.humanize import should_repeat_icebreaker_nudge
 
 
+def test_understood_json_canonicalizes_messy_turn():
+    from app import understand
+
+    u = understand.normalize_understood({
+        "intent": "measurements",
+        "height_cm": "170",
+        "weight_kg": 88,
+        "compare": [],
+    })
+    assert u["ok"] and u["height_cm"] == 170 and u["weight_kg"] == 88
+    canon = understand.canonicalize_inbound("півтора сімдесят і вісімдесят вісім", u)
+    parsed = sizing.parse_measurements(canon)
+    assert parsed.get("complete")
+    assert understand.situation_from_intent("decline_price") == "price_decline"
+    assert understand.situation_from_intent("unclear") is None
+
+
+def test_messy_meter_weight_formats():
+    p = sizing.parse_measurements("1.70/88")
+    assert p.get("height_cm") == 170 and p.get("weight_kg") == 88
+    p2 = sizing.parse_measurements("1.67.  106кг.")
+    assert p2.get("height_cm") == 167 and p2.get("weight_kg") == 106
+    p3 = sizing.parse_measurements("Зріст 1м82см вага 145кг")
+    assert p3.get("height_cm") == 182 and p3.get("weight_kg") == 145
+    s = sizing.suggest_from_text("Зріст 1м82см вага 145кг")
+    assert s.get("out_of_range") is True
+
+
+def test_price_only_query_does_not_resolve_charlie():
+    from app import inventory
+
+    rows = inventory.resolve_products("1599, зараз діють знижки новорічні", limit=3).get("products") or []
+    assert rows == []
+
+
+def test_compare_alpha_bravo_intent():
+    t = "У вас ж штани Альфа, та Браво, а чим вони відрізняються і які будут кращі?"
+    assert retail.classify_intent(t) == "compare"
+
+
+def test_pension_fund_is_not_price_decline():
+    from app.humanize import inbound_situation
+
+    assert inbound_situation("Україна пенсійний фонд") is None
+    assert inbound_situation("вибачте але мені дорого") == "price_decline"
+
+
 def test_ua_size_64_and_58():
     p = sizing.parse_measurements("64 мій розмір")
     assert p.get("ua_size") == 64

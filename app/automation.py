@@ -297,6 +297,23 @@ def page_or_manager_replied_after_inbound(messages: list[dict], *, within_sec: i
     return False
 
 
+_OOR_OUT = re.compile(
+    r"немає\s+вашого\s+розміру|максимум\s*4\s*x?l|максимальн\w*\s*4|"
+    r"можуть\s+бути\s+замал|розмір\w*\s*5\s*[-–/]?\s*6|поки\s+немає.{0,20}[5-7]\s*x",
+    re.I,
+)
+
+
+def history_said_out_of_range(messages: list[dict] | None, *, limit: int = 16) -> bool:
+    """Менеджер/бот уже сказали, що розміру немає — не продавати знову зі стікера."""
+    for m in (messages or [])[-limit:]:
+        if m.get("direction") != "out":
+            continue
+        if _OOR_OUT.search(m.get("text") or ""):
+            return True
+    return False
+
+
 def recently_asked_measurements(messages: list[dict], *, limit: int = 16) -> bool:
     """Чи вже просили зріст/вагу (бот або авто-FAQ сторінки)."""
     for m in messages[-limit:]:

@@ -1,14 +1,57 @@
 """Спільні фікстури: без Meta + відкрите вікно + ізольована розмова."""
 from __future__ import annotations
 
+import os
+import sqlite3
 import time
 import uuid
+from pathlib import Path
 from types import SimpleNamespace
+
+# Ізольована БД — не писати Pytest Client у живий inbox.db
+_TEST_DB = Path("/tmp/meta-inbox-pytest.db")
+os.environ["DB_PATH"] = str(_TEST_DB)
 
 import pytest
 
 from app import db
 from app.agent import reply as agent_reply
+
+_ROOT = Path(__file__).resolve().parent.parent
+_CATALOG_SRC = next(
+    (p for p in (_ROOT / "inbox.db", _ROOT / "data" / "inbox.db") if p.exists()),
+    None,
+)
+
+
+def _seed_catalog() -> None:
+    db.init_db()
+    if not _CATALOG_SRC:
+        return
+    src = sqlite3.connect(str(_CATALOG_SRC))
+    src.row_factory = sqlite3.Row
+    try:
+        rows = src.execute("SELECT * FROM catalog_products").fetchall()
+    except sqlite3.Error:
+        rows = []
+    src.close()
+    if not rows:
+        return
+    cols = rows[0].keys()
+    placeholders = ",".join("?" for _ in cols)
+    col_sql = ",".join(cols)
+    with db.conn() as c:
+        n = c.execute("SELECT count(*) FROM catalog_products").fetchone()[0]
+        if n:
+            return
+        for row in rows:
+            c.execute(
+                f"INSERT OR REPLACE INTO catalog_products ({col_sql}) VALUES ({placeholders})",
+                tuple(row[k] for k in cols),
+            )
+
+
+_seed_catalog()
 
 
 @pytest.fixture
@@ -26,6 +69,13 @@ def dry_conv(monkeypatch):
         "app.automation.page_or_manager_replied_after_inbound",
         lambda *_a, **_k: False,
     )
+
+    # Розуміння ходу в розмовних тестах підміняється окремо; за замовчуванням fallback на код
+    async def _no_understand(*_a, **_k):
+        from app.understand import _empty
+        return _empty()
+
+    monkeypatch.setattr("app.understand.understand_turn", _no_understand)
 
     # Розмовні тести мають ловити дірки в детермінованих гілках, не ходити в OpenAI
     async def _no_llm(*_a, **_k):
@@ -79,7 +129,7 @@ def dry_conv(monkeypatch):
         outs = [
             (m.get("text") or "").strip()
             for m in msgs
-            if m.get("sender") == "bot" and (m.get("text") or "").strip()
+            if m.get("direction") == "out" and (m.get("sender") or "") == "bot"
         ]
         return outs[-last:]
 
@@ -90,11 +140,11 @@ def dry_conv(monkeypatch):
     def draft() -> dict:
         return db.get_draft(cid)
 
-    yield SimpleNamespace(
+    return SimpleNamespace(
         id=cid,
-        conv=conv,
         turn=turn,
         bot_texts=bot_texts,
         last_bot=last_bot,
         draft=draft,
+        conv=lambda: db.get_conversation(cid),
     )

@@ -41,7 +41,8 @@ _PARCEL_HOLD = re.compile(
 _PRICE_DECLINE = re.compile(
     r"без\s+скидк|без\s+знижк|не\s+интерес|не\s+цікав|"
     r"дорого|ціна\s+не\s+підход|не\s+підход\w+\s+цін|"
-    r"пенсі|не\s+по\s+кишен",
+    r"не\s+по\s+кишен|"
+    r"пенсіонер.{0,24}(?:дорог|не\s+потягну|не\s+по\s+кишен)",
     re.I,
 )
 # «Ні» після «Бажаєте замовити?» — не питать зріст знову
@@ -71,7 +72,8 @@ _HOSTILE = re.compile(
     r"блок(ує|уете|ируе)|заблок|"
     r"не\s+пиш(іть|и)|відчеп|отстаньте|отвали|"
     r"більше\s+не\s+(пиш|турб|дзвон)|enough|fuck\s+off|leave\s+me|"
-    r"🖕",
+    r"🖕|"
+    r"кто\s+где\s+срал|хто\s+де\s+срав",
     re.I,
 )
 
@@ -224,6 +226,23 @@ def is_retail_context(text: str, history: list[dict] | None = None, draft: dict 
     if _RETAIL_SIGNAL.search(_blob(text, history)):
         return True
     return False
+
+
+def garbled_dump_reply(text: str) -> str | None:
+    """Довгий обривок адреси/ПІБ без запиту — не цінова відмова і не продаж."""
+    t = (text or "").strip()
+    if len(t) < 80 or "?" in t:
+        return None
+    if _RETAIL_SIGNAL.search(t):
+        return None
+    if re.search(r"цін|цена|розмір|зріст|ваг|замов|фото", t, re.I):
+        return None
+    if re.search(r"област|вул\.?|район|фонд|привокзальн", t, re.I) and len(t.split()) >= 12:
+        return (
+            "Не зовсім зрозумів повідомлення 👌 "
+            "Напишіть, будь ласка, модель або зріст і вагу — підкажу."
+        )
+    return None
 
 
 def off_topic_redirect(text: str, history: list[dict] | None = None, draft: dict | None = None) -> str | None:

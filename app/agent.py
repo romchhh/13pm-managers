@@ -1901,6 +1901,28 @@ _MEASURE_ONLY = re.compile(
 )
 
 
+_PASSIVE_INBOUND = re.compile(
+    r"^(?:"
+    r"\[вкладення\]|клієнт надіслав фото(?:/пост|/вкладення)?|"
+    r".{0,80}\nклієнт надіслав фото(?:/пост|/вкладення)?|"
+    r"❤️|♥️|👍|🙏|👌|😂|🔥|\.+|"
+    r"бачу вкладення.*"
+    r")\s*$",
+    re.I | re.S,
+)
+
+
+def _is_passive_inbound(text: str | None) -> bool:
+    t = (text or "").strip()
+    if not t:
+        return True
+    if _PASSIVE_INBOUND.match(t):
+        return True
+    if len(t) <= 4 and not re.search(r"\d|[a-zа-яіїєґ]", t, re.I):
+        return True
+    return False
+
+
 def _is_polite_close(text: str) -> bool:
     t = (text or "").strip()
     if not t or len(t) > 140:
@@ -2569,6 +2591,18 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
         return {"handled": True}
 
     draft_early = automation.sync_ask_flags_from_history(conv["id"], history)
+    if automation.history_said_out_of_range(history):
+        if not draft_early.get("out_of_range_notified"):
+            draft_early["out_of_range_notified"] = True
+            draft_early["pause_sales"] = True
+            db.save_draft(conv["id"], draft_early)
+    if _is_passive_inbound(text) and (
+        draft_early.get("out_of_range_notified")
+        or draft_early.get("pause_sales")
+        or automation.recently_asked_measurements(history)
+        or automation.manager_has_last_word(history)
+    ):
+        return {"handled": True}
     # Образа / «не пишіть» — повна тиша (уже відповіли один раз)
     if draft_early.get("do_not_contact") or draft_early.get("hostile_muted"):
         return {"handled": True}
@@ -2586,12 +2620,36 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
         early_pay = await _handle_payload_shortcuts(conv, text, draft_early, None)
         if early_pay:
             return early_pay
+    # Спочатку сенс ходу від моделі: описки й контекст, не нові списки слів
+    from . import understand as understand_mod
+    understood = await understand_mod.understand_turn(text, history, draft_early)
+    if understood.get("ok"):
+        draft_early["understood_intent"] = understood.get("intent")
+        if understood.get("height_cm"):
+            draft_early["height_cm"] = understood["height_cm"]
+        if understood.get("weight_kg"):
+            draft_early["weight_kg"] = understood["weight_kg"]
+        if understood.get("color"):
+            draft_early["color_pref"] = understood["color"]
+        db.save_draft(conv["id"], draft_early)
+        if understood.get("reply_needed") is False:
+            return {"handled": True}
+        if understood.get("intent") == "unclear":
+            await _send_customer_message(
+                conv,
+                "Не зовсім зрозумів повідомлення 👌 Напишіть, будь ласка, модель або зріст і вагу — підкажу.",
+                quick_replies=style.PRODUCT_QUICK,
+            )
+            return {"handled": True}
+        text = understand_mod.canonicalize_inbound(text, understood)
     if draft_early.get("pause_sales") or draft_early.get("out_of_range_notified"):
         # Кнопки підтвердження / оплати мають дійти до своїх хендлерів (там уже блок OOR)
         if any(p in up_early for p in ("ORDER_CONFIRM", "PAY_FULL", "PAY_COD")):
             pass
         else:
-            sit = humanize.inbound_situation(text)
+            sit = understand_mod.situation_from_intent(
+                (understood or {}).get("intent")
+            ) or humanize.inbound_situation(text)
             if sit == "hostile":
                 pass  # обробить блок situation нижче
             elif sit in ("soft_ack", "later", "waitlist", "price_decline", "order_decline", "parcel_hold"):
@@ -2728,6 +2786,16 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
 
     # Вибачення за посилку / «без знижки» / «+» — не продаємо розмір зі старої чернетки
     situation = humanize.inbound_situation(text)
+    if understood.get("ok"):
+        ai_sit = understand_mod.situation_from_intent(understood.get("intent"))
+        if ai_sit:
+            situation = ai_sit
+        elif understood.get("intent") in (
+            "price", "compare", "measurements", "size_help", "stock",
+            "photo", "order", "off_topic", "other", "unclear",
+        ) and situation in ("price_decline", "order_decline", "hostile", "soft_ack"):
+            # Модель бачить запит, а не відмову — не дати regex перебити контекст
+            situation = None
     manager_last = automation.manager_has_last_word(history)
     if situation == "hostile":
         already = bool(draft_early.get("hostile_replied") or draft_early.get("do_not_contact"))
@@ -2760,19 +2828,16 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
         await _send_customer_message(conv, humanize.order_decline_reply(draft_early))
         return {"handled": True}
     if situation in ("price_decline", "later", "waitlist"):
+        from . import draft_ops
+        draft_early = draft_ops.reconcile_and_save(
+            conv["id"], draft_early, history, inbound_text=text
+        )
         if situation == "price_decline" and not (
             draft_early.get("items") or draft_early.get("interest_product_id")
         ):
-            from . import draft_ops
-            for m in reversed(history or []):
-                if m.get("direction") != "out":
-                    continue
-                found = inventory.resolve_products(m.get("text") or "", limit=3)
-                rows = found.get("products") or []
-                if rows:
-                    pick = inventory.pick_best_product(m.get("text") or "", rows) or rows[0]
-                    draft_early = draft_ops.apply_product_pick(draft_early, pick)
-                    break
+            pick = draft_ops.latest_inbound_named_product(history, text)
+            if pick:
+                draft_early = draft_ops.apply_product_pick(draft_early, pick)
         draft_early["pause_sales"] = True
         db.save_draft(conv["id"], draft_early)
         if manager_last:
@@ -2827,6 +2892,10 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
             )
             return {"handled": True}
 
+    garbled = humanize.garbled_dump_reply(text)
+    if garbled:
+        await _send_customer_message(conv, garbled, quick_replies=style.PRODUCT_QUICK)
+        return {"handled": True}
     redirect = humanize.off_topic_redirect(text, history, draft_early)
     if redirect:
         await _send_customer_message(conv, redirect, quick_replies=style.PRODUCT_QUICK)
@@ -2920,8 +2989,8 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
 
     # «Яка ціна» / «яка цена» / «54 розмір, ціна?» — цифра з картки; UA-розмір одразу
     price_ask = re.search(
-        r"(?:яка|яку|скільки|какая|какой).{0,20}(?:цін|цен|кошту)|вартіст|"
-        r"(?:ціна|цена)\s*\??\s*$|скок\w*\s*(?:цін|цен|сто\w*)",
+        r"(?:яка|яку|скільки|какая|какой).{0,20}(?:цін|цен|кошту|акці)|вартіст|"
+        r"(?:ціна|цена)\b|скок\w*\s*(?:цін|цен|сто\w*)",
         text or "",
         re.I,
     )
@@ -3890,6 +3959,11 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
             ),
         })
     messages.append({"role": "system", "content": humanize.llm_human_hints(draft, history)})
+    if understood.get("ok"):
+        messages.append({
+            "role": "system",
+            "content": "Розуміння цього ходу (модель, не regex): " + json.dumps(understood, ensure_ascii=False),
+        })
 
     already_sent = False
     photos_sent = False
