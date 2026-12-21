@@ -773,11 +773,17 @@ def list_bot_unanswered_candidates() -> list[dict[str, Any]]:
         text = unanswered_client_text(history)
         if not text or _PASSIVE_UNANSWERED.match(text.strip()):
             continue
-        sit = humanize.inbound_situation(text)
+        draft = db.get_draft(cid) or {}
+        sit = humanize.resolve_situation(text, history=history, draft=draft)
         if sit in ("soft_ack", "later") and _last_out(history):
             continue
-        if sit == "hostile" and (db.get_draft(cid) or {}).get("hostile_muted"):
+        if sit == "hostile" and draft.get("hostile_muted"):
             continue
+        if sit == "waitlist" and draft.get("pause_sales") and _last_out(history):
+            # уже відповіли waitlist / OOR — не дублювати через assist
+            last_out = (_last_out(history) or {}).get("text") or ""
+            if re.search(r"напишемо|з.?явиться|очіку", last_out, re.I):
+                continue
         out.append({
             "conv": conv,
             "text": text,

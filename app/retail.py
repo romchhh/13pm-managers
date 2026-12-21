@@ -227,12 +227,19 @@ _POST_ORDER_OPENER = re.compile(
 )
 _SIZE_TOO_SMALL = re.compile(
     r"нужен\s+размер\s+больш|потріб\w*\s+розмір\s+більш|"
-    r"размер\s+больш|розмір\s+більш|мал(?:ий|а|о)\b|тісн|тесен",
+    r"размер\s+больш|розмір\s+більш|"
+    r"(?:буд\w*|будет|буде|кажется|здаєтьс\w*|думаю|можливо).{0,24}"
+    r"(?:мал|тісн|тесен|маловат)|"
+    r"мал(?:ий|а|о|еньк|оват)\w*|тісн|тесен|маловат",
     re.I,
 )
 _SIZE_TOO_BIG = re.compile(
     r"нужен\s+размер\s+менш|потріб\w*\s+розмір\s+менш|"
-    r"размер\s+менш|розмір\s+менш|велик\w*|вободн",
+    r"размер\s+менш|розмір\s+менш|"
+    r"(?:буд\w*|будет|буде|кажется|здаєтьс\w*|думаю|можливо).{0,24}"
+    r"(?:велик|больш(?:ая|ой|ое|ие|им)?|свободн|завелик)|"
+    r"велик\w*|завелик\w*|великоват|большоват|"
+    r"больш(?:ая|ой|ое|ие|им)\b|свободн",
     re.I,
 )
 _RECEIVED_LETTER = re.compile(
@@ -293,6 +300,45 @@ def exchange_size_direction(text: str) -> str | None:
     if _SIZE_TOO_BIG.search(t):
         return "down"
     return None
+
+
+def size_fit_feedback(
+    text: str,
+    *,
+    current_size: str | None = None,
+) -> dict | None:
+    """До замовлення: «XL буде великий» / «L малий» → зсунути на розмір, не підтверджувати той самий."""
+    from . import inventory, sizing
+
+    t = (text or "").strip()
+    if not t:
+        return None
+    direction = exchange_size_direction(t)
+    if not direction:
+        return None
+    # Не плутати з «мені потрібен більший розмір 64» / OOR-питаннями без поточної літери
+    mentioned = inventory.extract_size(t)
+    from_size = mentioned or inventory.normalize_size(current_size)
+    if not from_size:
+        return None
+    to_size = (
+        sizing.next_size_down(from_size)
+        if direction == "down"
+        else sizing.next_size_up(from_size)
+    )
+    if not to_size:
+        return {
+            "direction": direction,
+            "from_size": from_size,
+            "to_size": None,
+            "edge": True,
+        }
+    return {
+        "direction": direction,
+        "from_size": from_size,
+        "to_size": to_size,
+        "edge": False,
+    }
 
 
 def is_pure_faq(text: str) -> bool:

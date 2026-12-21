@@ -52,15 +52,31 @@ _ORDER_DECLINE = re.compile(
 )
 _LATER = re.compile(
     r"пізніше|зарплат|не\s+зараз|потім\s+замов|ще\s+не\s+получив|"
-    r"напишу\s+пізніше|коли\s+буду\s+готов",
+    r"напишу\s+пізніше|коли\s+буду\s+готов|"
+    r"подума\w+|ще\s+подума|надо\s+подума|роздума\w*|"
+    r"як\s+вирішу|знайду\s+час|найду\s+час",
     re.I,
 )
 _WAITLIST = re.compile(
     r"повідомт\w+|напиш\w+\s+коли\s+з|як\s+буде.{0,24}розмір|"
     r"буду\s+чекат|чекатиму|як\s+з.?явит|"
-    r"очіку\w+|подожд\w+|почека\w+|"
+    r"очіку\w+|подожд\w*|почека\w+|"
     r"чека\w*\s+на\s+(?:чорн|олив|син|кольор|колір|размер|розмір)|"
-    r"тоді\s+очіку|ок\s+тоді\s+очіку",
+    r"тоді\s+очіку|ок\s+тоді\s+очіку|"
+    r"якщо\s+щось\s+змін|якщо\s+з.?яв|"
+    r"дайте\s+знат|дайте\s+знать|скажіть\s+як|"
+    r"напиш\w*.{0,24}(?:мені|мене|будь\s+ласка).{0,40}(?:з.?яв|змін|онов|розмір|размер)|"
+    r"keep\s+me\s+(?:posted|updated)|let\s+me\s+know",
+    re.I,
+)
+# Магазин уже закрив тему великих розмірів / пошиття — не «напишіть коли будете готові»
+_CLOSED_SIZE_TOPIC = re.compile(
+    r"максимум\s*4|максимум\s*5|максимальн\w*\s*4|"
+    r"відшива\w*|поши\w*.{0,24}(?:тільки|только).{0,12}опт|"
+    r"немає\s+вашого\s+розмір|немає\s+підходящ|"
+    r"може\s+бути\s+мал|з.?являться\s+більш|"
+    r"4\s*[-–/]?\s*5\s*хл|5\s*[-–/]?\s*6\s*хл|"
+    r"індивідуальн\w*.{0,20}опт",
     re.I,
 )
 # Образи / «відчепіться» / чорний список — далі бот мовчить
@@ -109,11 +125,127 @@ def inbound_situation(text: str) -> str | None:
         return "soft_ack"
     if (
         re.search(r"дякую|спасибі|спасибо", t, re.I)
-        and len(t) < 60
+        and len(t) < 120
         and not _SOFT_ACK_BLOCK.search(t)
+        and not _WAITLIST.search(t)
     ):
         return "soft_ack"
     return None
+
+
+def history_closed_size_topic(history: list[dict] | None, *, limit: int = 8) -> bool:
+    """Менеджер/бот уже сказали про ліміт розміру / пошиття під ОПТ."""
+    for m in (history or [])[-limit:]:
+        if m.get("direction") != "out":
+            continue
+        if _CLOSED_SIZE_TOPIC.search(m.get("text") or ""):
+            return True
+    return False
+
+
+# Абсолютні: ніколи не даунгрейдити в later/thanks
+_ABSOLUTE_SITUATIONS = frozenset({"hostile", "parcel_hold", "waitlist"})
+# Відмови — жорсткі, але модель може зняти, якщо бачить товарний запит
+_DECLINE_SITUATIONS = frozenset({"price_decline", "order_decline"})
+_HARD_SITUATIONS = _ABSOLUTE_SITUATIONS | _DECLINE_SITUATIONS
+_REQUEST_INTENTS = frozenset({
+    "price", "compare", "measurements", "size_help", "stock", "photo",
+    "order", "size_down", "size_up", "off_topic", "other", "unclear",
+})
+_QUIET_AFTER_CLOSE = frozenset({"later", "soft_ack"})
+
+
+def _wants_notify(text: str) -> bool:
+    """Клієнт просить повідомити про наявність / зміну — waitlist, не later."""
+    return bool(_WAITLIST.search(text or ""))
+
+
+def resolve_situation(
+    text: str,
+    *,
+    understood: dict | None = None,
+    history: list[dict] | None = None,
+    draft: dict | None = None,
+) -> str | None:
+    """Єдине рішення ситуації: контекст + модель, без взаємних перебивань.
+
+    Пріоритет:
+    1) hostile / parcel_hold / waitlist з тексту;
+    2) notify-me → waitlist (навіть якщо модель сказала later/thanks);
+    3) decline з тексту, якщо модель не бачить товарний запит;
+    4) після OOR/pause — later/thanks → тихий soft_ack, не «коли будете готові»;
+    5) size_down/up — не situation-шаблон;
+    6) модель може підняти waitlist/decline або зняти хибний soft_ack.
+    """
+    draft = draft or {}
+    u = understood if isinstance(understood, dict) else {}
+    rule = inbound_situation(text)
+    ai_intent = (u.get("intent") if u.get("ok") else None) or None
+    ai_sit = None
+    if ai_intent:
+        from . import understand as _und
+        ai_sit = _und.situation_from_intent(ai_intent)
+
+    closed = (
+        bool(draft.get("out_of_range_notified"))
+        or history_closed_size_topic(history)
+    )
+    paused = closed or bool(draft.get("pause_sales"))
+    notify = _wants_notify(text or "")
+
+    # 1) Абсолютні з тексту
+    if rule in _ABSOLUTE_SITUATIONS:
+        return rule
+
+    # 2) Notify-me / AI waitlist завжди waitlist (later/thanks моделі не перебивають)
+    if notify or ai_intent == "waitlist" or ai_sit == "waitlist":
+        return "waitlist"
+
+    # 3) Відмови з тексту — знімаємо лише якщо модель бачить запит (ціна/товар у тому ж повідомленні)
+    if rule in _DECLINE_SITUATIONS:
+        if ai_intent in _REQUEST_INTENTS:
+            return None
+        return rule
+
+    # 4) Підбір «великий/малий» — не later/thanks-шаблон
+    if ai_intent in ("size_down", "size_up"):
+        return None
+
+    # 5) Після ліміту / pause_sales: не «напишіть коли будете готові»
+    if paused:
+        # коротке «напишіть мені» після ліміту ≈ «дайте знати»
+        if (
+            re.search(r"напиш\w*.{0,16}(?:мені|мене)", text or "", re.I)
+            and not _LATER.search(text or "")
+            and not _SOFT_ACK_BLOCK.search(text or "")
+        ):
+            return "waitlist"
+        if (
+            rule in _QUIET_AFTER_CLOSE
+            or ai_sit in _QUIET_AFTER_CLOSE
+            or is_soft_ack(text or "")
+        ):
+            return "soft_ack"
+
+    # 6) Модель: decline / hostile
+    if ai_sit in _HARD_SITUATIONS:
+        return ai_sit
+
+    # 7) Модель бачить товарний запит — знімаємо хибний soft_ack/later
+    if ai_intent in _REQUEST_INTENTS and rule in _QUIET_AFTER_CLOSE:
+        return None
+
+    # 8) later з тексту (подумаю / після зарплати) б'є thanks моделі
+    if rule == "later":
+        return "later"
+
+    # 9) Модель later/thanks лише якщо правило не суперечить
+    if ai_sit in _QUIET_AFTER_CLOSE and rule is None:
+        return ai_sit
+    if ai_sit and rule is None:
+        return ai_sit
+
+    return rule
 
 
 def hostile_reply() -> str:

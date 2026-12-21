@@ -23,6 +23,8 @@ _INTENTS = (
     "stock",
     "photo",
     "order",
+    "size_down",
+    "size_up",
     "decline_price",
     "decline_order",
     "waitlist",
@@ -40,10 +42,10 @@ _SYSTEM = """Ти розбираєш повідомлення клієнта м�
 Дивись останні репліки: про яку модель і колір уже йшлося, чи менеджер уже сказав що розміру немає, чи клієнт уже відмовився.
 
 Поля:
-- intent: price | size_help | measurements | compare | stock | photo | order | decline_price | decline_order | waitlist | later | thanks | hostile | off_topic | unclear | other
+- intent: price | size_help | measurements | compare | stock | photo | order | size_down | size_up | decline_price | decline_order | waitlist | later | thanks | hostile | off_topic | unclear | other
 - height_cm: число см або null. «1.70» / «1м82» → 170 / 182
 - weight_kg: число кг або null
-- size: літера S/M/L/XL/2XL/3XL/4XL або null. 2xxl/ххл = 2XL. Якщо клієнт сам назвав літеру — її, не таблицю UA
+- size: літера S/M/L/XL/2XL/3XL/4XL або null. 2xxl/ххл = 2XL. Якщо клієнт сам назвав літеру як вибір — її. Якщо каже що ця літера велика/мала — все одно вкажи цю літеру в size, а intent = size_down / size_up
 - color: олива/чорний/синій або null, якщо клієнт ЗАРАЗ просить колір
 - product_query: модель зі свіжого контексту (ALPHA, BRAVO, ZULU, WOLFHART…) або null
 - compare: дві моделі, якщо питає різницю, інакше []
@@ -55,6 +57,11 @@ _SYSTEM = """Ти розбираєш повідомлення клієнта м�
 - «дорого» / «не по кишені» → decline_price
 - порівняння моделей → compare, навіть якщо слова «відрізняються» стоять не підряд
 - ціна / акція / скільки коштує → price
+- «XL думаю будет большая» / «L будет мала» / «завеликий» після підбору → size_down або size_up, НЕ order і НЕ підтвердження тієї ж літери
+- «дякую, якщо щось зміниться — повідомте» / «напишіть як зʼявиться» / «дайте знать» → waitlist, НЕ later і НЕ thanks
+- later лише коли клієнт сам відкладає покупку («потім замовлю», «після зарплати», «подумаю»), не коли просить повідомити про наявність
+- коротке «дякую» / «ок» після того як магазин уже сказав про ліміт розміру → thanks, reply_needed=false
+- «не цікаво» + питання про ціну/модель в тому ж повідомленні → price, не decline_price
 """
 
 
@@ -134,15 +141,20 @@ def canonicalize_inbound(text: str, understood: dict | None) -> str:
         bits.append(f"зріст {u['height_cm']}")
     elif u.get("weight_kg"):
         bits.append(f"вага {u['weight_kg']}")
-    if u.get("size"):
+    intent = u.get("intent")
+    if intent == "size_down" and u.get("size"):
+        bits.append(f"{u['size']} буде великий")
+    elif intent == "size_up" and u.get("size"):
+        bits.append(f"{u['size']} буде малий")
+    elif u.get("size") and intent not in ("size_down", "size_up"):
         bits.append(str(u["size"]))
     if u.get("color"):
         bits.append(str(u["color"]))
     if u.get("product_query"):
         bits.append(str(u["product_query"]))
-    if u.get("intent") == "compare" and len(u.get("compare") or []) >= 2:
+    if intent == "compare" and len(u.get("compare") or []) >= 2:
         bits.append("порівняй " + " і ".join(u["compare"][:2]))
-    if u.get("intent") == "price":
+    if intent == "price":
         bits.append("яка ціна")
     return "\n".join(b for b in bits if b).strip()
 

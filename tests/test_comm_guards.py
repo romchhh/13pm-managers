@@ -3,6 +3,17 @@ from app import automation, retail, sizing
 from app.humanize import should_repeat_icebreaker_nudge
 
 
+def test_size_fit_feedback_xl_too_big():
+    from app.inventory import extract_size_preference
+
+    fb = retail.size_fit_feedback("Xl думаю будет большая", current_size="XL")
+    assert fb and fb["direction"] == "down"
+    assert fb["from_size"] == "XL"
+    assert fb["to_size"] == "L"
+    assert extract_size_preference("Xl думаю будет большая") is None
+    assert extract_size_preference("XL") == "XL"
+
+
 def test_understood_json_canonicalizes_messy_turn():
     from app import understand
 

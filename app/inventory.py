@@ -134,6 +134,11 @@ def extract_size_preference(text: str) -> str | None:
         return None
     if re.search(r"трафик|трафік|копия|копія|fb\b|instagram", t, re.I):
         return None
+    # «XL думаю будет большая» — відгук про посадку, не підтвердження XL
+    from . import retail as _retail_fit
+
+    if _retail_fit.exchange_size_direction(t):
+        return None
     if _SIZE_QUESTION.search(t) and not re.search(
         r"думаю|можливо|краще|беру|відправ|оформ|залиша", t, re.I
     ):

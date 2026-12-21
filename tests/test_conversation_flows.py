@@ -229,6 +229,30 @@ async def test_recent_alpha_beats_old_wolfhart(dry_conv):
 
 
 @pytest.mark.asyncio
+async def test_xl_too_big_shifts_to_l_not_confirm_xl(dry_conv):
+    """Реальний фейл: «Xl думаю будет большая» → L, не знову «XL в наявності»."""
+    c = dry_conv
+    await c.turn('Хочу замовити зі знижкою\nКуртка 13PM SOFTSHELL')
+    await c.turn("180см, 90кг")
+    d = c.draft()
+    assert d.get("fit_size") in ("L", "XL"), d
+    # як у чаті: бот уже дав XL
+    from app import db
+    d["fit_size"] = "XL"
+    d["size_source"] = "measured"
+    db.save_draft(c.id, d)
+    await c.turn("Xl думаю будет большая")
+    d = c.draft()
+    reply = " ".join(c.bot_texts()).lower()
+    assert d.get("fit_size") == "L", d
+    assert "xl в наявності" not in reply or "l " in reply or "є l" in reply or "так, l" in reply
+    assert "l" in reply
+    # не пушити ту саму XL як підтвердження вибору
+    last = c.last_bot().lower()
+    assert not (last.startswith("xl") and "відправк" in last), c.last_bot()
+
+
+@pytest.mark.asyncio
 async def test_ai_understands_measures_parser_misses(dry_conv, monkeypatch):
     """Сенс дає модель: фраза без шаблону «170 88», цифри з розуміння ходу."""
     from app import understand

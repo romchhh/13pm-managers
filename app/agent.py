@@ -2596,7 +2596,10 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
             draft_early["out_of_range_notified"] = True
             draft_early["pause_sales"] = True
             db.save_draft(conv["id"], draft_early)
-    if _is_passive_inbound(text) and (
+    # Образа / 🖕 — не глотати як «пасивний стікер» до situation-гілки
+    if humanize.inbound_situation(text) == "hostile":
+        pass  # обробить блок situation нижче
+    elif _is_passive_inbound(text) and (
         draft_early.get("out_of_range_notified")
         or draft_early.get("pause_sales")
         or automation.recently_asked_measurements(history)
@@ -2647,9 +2650,9 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
         if any(p in up_early for p in ("ORDER_CONFIRM", "PAY_FULL", "PAY_COD")):
             pass
         else:
-            sit = understand_mod.situation_from_intent(
-                (understood or {}).get("intent")
-            ) or humanize.inbound_situation(text)
+            sit = humanize.resolve_situation(
+                text, understood=understood, history=history, draft=draft_early,
+            )
             if sit == "hostile":
                 pass  # обробить блок situation нижче
             elif sit in ("soft_ack", "later", "waitlist", "price_decline", "order_decline", "parcel_hold"):
@@ -2785,17 +2788,9 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
         return {"handled": True}
 
     # Вибачення за посилку / «без знижки» / «+» — не продаємо розмір зі старої чернетки
-    situation = humanize.inbound_situation(text)
-    if understood.get("ok"):
-        ai_sit = understand_mod.situation_from_intent(understood.get("intent"))
-        if ai_sit:
-            situation = ai_sit
-        elif understood.get("intent") in (
-            "price", "compare", "measurements", "size_help", "stock",
-            "photo", "order", "off_topic", "other", "unclear",
-        ) and situation in ("price_decline", "order_decline", "hostile", "soft_ack"):
-            # Модель бачить запит, а не відмову — не дати regex перебити контекст
-            situation = None
+    situation = humanize.resolve_situation(
+        text, understood=understood, history=history, draft=draft_early,
+    )
     manager_last = automation.manager_has_last_word(history)
     if situation == "hostile":
         already = bool(draft_early.get("hostile_replied") or draft_early.get("do_not_contact"))
@@ -2840,7 +2835,8 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
                 draft_early = draft_ops.apply_product_pick(draft_early, pick)
         draft_early["pause_sales"] = True
         db.save_draft(conv["id"], draft_early)
-        if manager_last:
+        # waitlist після відповіді менеджера — все одно коротко підтвердити очікування
+        if manager_last and situation != "waitlist":
             return {"handled": True}
         if situation == "waitlist":
             # колір з повідомлення («очікую на чорну»)
@@ -2865,7 +2861,9 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
     if situation == "soft_ack" and manager_last:
         return {"handled": True}
     if situation == "soft_ack" and (
-        draft_early.get("out_of_range_notified") or draft_early.get("pause_sales")
+        draft_early.get("out_of_range_notified")
+        or draft_early.get("pause_sales")
+        or humanize.history_closed_size_topic(history)
     ):
         return {"handled": True}
     if situation == "soft_ack" and not manager_last:
@@ -2930,6 +2928,66 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
     draft_early = _maybe_switch_color_sku(draft_early, text or "")
     if draft_early.get("color_pref"):
         db.save_draft(conv["id"], draft_early)
+
+    # «XL думаю будет большая» / «L малий» — зсунути розмір, не підтверджувати той самий
+    fit_fb = retail.size_fit_feedback(
+        text or "",
+        current_size=draft_early.get("fit_size"),
+    )
+    if not fit_fb and understood.get("ok") and understood.get("intent") in ("size_down", "size_up"):
+        from_sz = understood.get("size") or draft_early.get("fit_size")
+        if from_sz:
+            fit_fb = retail.size_fit_feedback(
+                f"{from_sz} буде {'великий' if understood['intent'] == 'size_down' else 'малий'}",
+                current_size=from_sz,
+            )
+    if fit_fb and not retail.is_size_exchange(text or ""):
+        from_sz = fit_fb.get("from_size")
+        to_sz = fit_fb.get("to_size")
+        if fit_fb.get("edge") or not to_sz:
+            await _send_customer_message(
+                conv,
+                (
+                    f"Зрозуміло, {from_sz} вже {'найменший' if fit_fb.get('direction') == 'down' else 'найбільший'} "
+                    f"у нашому ряді 👌 Можу підказати іншу модель або записати в очікування."
+                ),
+            )
+            return {"handled": True}
+        _remember_fit(conv["id"], size=to_sz, source="customer")
+        draft_early = draft_ops.reconcile_and_save(
+            conv["id"], history=history, inbound_text=text
+        )
+        draft_early["fit_size"] = to_sz
+        draft_early["size_source"] = "customer"
+        draft_early["size_feedback_from"] = from_sz
+        db.save_draft(conv["id"], draft_early)
+        if draft_early.get("interest_product_id") or (draft_early.get("items") or []):
+            feel = "великий" if fit_fb.get("direction") == "down" else "малий"
+            await _send_customer_message(
+                conv,
+                style.line(
+                    "size_feedback_shift",
+                    from_size=from_sz,
+                    to_size=to_sz,
+                    feel=feel,
+                ),
+            )
+            await _reply_size_availability(
+                conv, to_sz, draft_early, allow_cross_sell=False
+            )
+            return {"handled": True}
+        feel = "великий" if fit_fb.get("direction") == "down" else "малий"
+        await _send_customer_message(
+            conv,
+            style.line(
+                "size_feedback_shift_ask",
+                from_size=from_sz,
+                to_size=to_sz,
+                feel=feel,
+            ),
+            quick_replies=style.PRODUCT_QUICK,
+        )
+        return {"handled": True}
 
     # «Потрібна S» — одразу наявність, до nudge «Кидайте два числа»
     size_pref_early = inventory.extract_size_preference(text or "")
