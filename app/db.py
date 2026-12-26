@@ -570,6 +570,107 @@ def attach_echo(conv_id: int, mid: str, text: str) -> bool:
 
 # ---------- analytics ----------
 
+def _parse_draft_json(raw) -> dict:
+    try:
+        data = json.loads(raw or "{}")
+    except (TypeError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _as_int(value) -> int:
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _sales_kpis(c: sqlite3.Connection, start: int) -> dict:
+    """Замовлення, CRM і оплати агента за період: чернетки + повідомлення бота."""
+    recap_ids = {
+        int(row[0])
+        for row in c.execute(
+            "SELECT DISTINCT conversation_id FROM messages"
+            " WHERE sender='bot' AND created_at>=?"
+            " AND text LIKE 'Перевіримо замовлення%'",
+            (start,),
+        )
+    }
+    confirm_ids = {
+        int(row[0])
+        for row in c.execute(
+            "SELECT DISTINCT conversation_id FROM messages"
+            " WHERE sender='bot' AND created_at>=?"
+            " AND text LIKE '%Замовлення підтвердили%'",
+            (start,),
+        )
+    }
+    crm_msg_ids = {
+        int(row[0])
+        for row in c.execute(
+            "SELECT DISTINCT conversation_id FROM messages"
+            " WHERE sender='bot' AND created_at>=?"
+            " AND text LIKE '%Передали в CRM%'",
+            (start,),
+        )
+    }
+    paid_msg_ids = {
+        int(row[0])
+        for row in c.execute(
+            "SELECT DISTINCT conversation_id FROM messages"
+            " WHERE sender='bot' AND created_at>=?"
+            " AND text LIKE '%Оплату отримали%'",
+            (start,),
+        )
+    }
+
+    closed = set(recap_ids) | set(confirm_ids)
+    confirmed = set(confirm_ids)
+    crm = set(crm_msg_ids)
+    paid = set(paid_msg_ids)
+    pay_choice = set()
+
+    for row in c.execute("SELECT conversation_id, data, updated_at FROM agent_drafts"):
+        draft = _parse_draft_json(row["data"])
+        cid = int(row["conversation_id"])
+        paid_at = _as_int(draft.get("paid_at"))
+        in_period = (
+            _as_int(row["updated_at"]) >= start
+            or paid_at >= start
+            or cid in closed
+            or cid in crm_msg_ids
+            or cid in paid_msg_ids
+        )
+        if not in_period:
+            continue
+        if draft.get("order_confirmed"):
+            closed.add(cid)
+            confirmed.add(cid)
+        if draft.get("crm_sent") or draft.get("crm_id"):
+            crm.add(cid)
+        method = draft.get("payment_notified") or draft.get("payment_method")
+        if method in ("cod", "full"):
+            pay_choice.add(cid)
+        paid_ok = bool(
+            draft.get("paid_notified")
+            or draft.get("payment_status") == "success"
+            or paid_at
+        )
+        # Післяплата вважається прийнятою, коли агент уже передав замовлення в CRM.
+        cod_ok = method == "cod" and bool(draft.get("crm_sent") or draft.get("crm_id"))
+        if paid_ok or cod_ok:
+            paid.add(cid)
+
+    return {
+        "orders_closed": len(closed),
+        "orders_recap": len(recap_ids),
+        "orders_confirmed": len(confirmed),
+        "crm_added": len(crm),
+        "payments_accepted": len(paid),
+        "payment_choices": len(pay_choice),
+    }
+
+
 def get_analytics(days: int = 30) -> dict:
     days = max(1, min(int(days), 90))
     t = now()
@@ -657,6 +758,7 @@ def get_analytics(days: int = 30) -> dict:
                 (start,),
             )
         }
+        sales = _sales_kpis(c, start)
 
     dates = []
     for i in range(days - 1, -1, -1):
@@ -693,6 +795,12 @@ def get_analytics(days: int = 30) -> dict:
             "mode_bot": mode_bot,
             "mode_human": mode_human,
             "auto_share": auto_share,
+            "orders_closed": sales["orders_closed"],
+            "orders_recap": sales["orders_recap"],
+            "orders_confirmed": sales["orders_confirmed"],
+            "crm_added": sales["crm_added"],
+            "payments_accepted": sales["payments_accepted"],
+            "payment_choices": sales["payment_choices"],
         },
         "charts": {
             "conversations": series(conv_days),

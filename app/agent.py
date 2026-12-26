@@ -1580,6 +1580,13 @@ def _maybe_switch_color_sku(draft: dict | None, text: str) -> dict:
         model = "ZULU"
     elif "charlie" in low or "чарлі" in low:
         model = "CHARLIE"
+    elif "softshell" in low or "софтшел" in low:
+        if "alpha" in low or "альф" in low:
+            model = "ALPHA Softshell"
+        elif "bravo" in low or "браво" in low:
+            model = "BRAVO Softshell"
+        else:
+            model = "SOFTSHELL"
     elif "alpha" in low or "альф" in low:
         model = "ALPHA"
     elif "wolf" in low:
@@ -1599,6 +1606,9 @@ def _maybe_switch_color_sku(draft: dict | None, text: str) -> dict:
     # Не стрибати на іншу модель (ZULU → CHARLIE), лише колір
     pick_name = (pick.get("name") or "").lower()
     if model == "ZULU" and "zulu" not in pick_name and "зулу" not in pick_name:
+        return d
+    # Колір не має зривати лінійку: ALPHA Softshell + «олива» ≠ звичайні ALPHA
+    if not inventory.same_sku_line(base_name, pick.get("name") or ""):
         return d
     return draft_ops.apply_product_pick(d, pick, size=d.get("fit_size"))
 
@@ -1962,7 +1972,7 @@ _CATEGORY_ONLY = re.compile(
 )
 _MODEL_TOKEN = re.compile(
     r"bravo|браво|alpha|альф\w*|delta|дельта|wolfhart|вольфхарт|\bwolf\b|"
-    r"зулу|zulu|charlie|softshell|софтшел",
+    r"зулу|zulu|charlie|softshell|софтшел|зимов\w*\s+куртк",
     re.I,
 )
 
@@ -2006,12 +2016,28 @@ async def _try_product_from_context(
     resolve_blob = inbound if _MODEL_TOKEN.search(inbound) else blob
     if not _MODEL_TOKEN.search(resolve_blob) and _CATEGORY_ONLY.match(inbound):
         return None
+    # Ярлик «Зимова куртка» / «Альфа софтшел» — іменована лінійка, не перший хіт каталогу
+    from . import draft_ops as _draft_ops_prod
+    named = _draft_ops_prod._resolve_named_from_text(resolve_blob)
     found = inventory.resolve_products(resolve_blob, limit=5)
     rows = found.get("products") or []
-    if not rows:
+    if not rows and not named:
         return None
     # Alpha ≠ Softshell-куртка / Alpha Softshell; колір з реклами (olive ≠ чорна)
-    top = inventory.pick_best_product(resolve_blob, rows) or rows[0]
+    top = named or inventory.pick_best_product(resolve_blob, rows) or (rows[0] if rows else None)
+    if not top:
+        return None
+    # Не зривати вже відому лінійку слабшим ярликом без моделі
+    cur_name = draft.get("interest_product_name") or ""
+    if cur_name and inventory.sku_line(cur_name) and inventory.sku_line(top.get("name") or ""):
+        if not inventory.same_sku_line(cur_name, top.get("name") or ""):
+            if _draft_ops_prod.product_score(top.get("name") or "") < _draft_ops_prod.product_score(cur_name):
+                top = {
+                    "product_id": draft.get("interest_product_id"),
+                    "name": cur_name,
+                    "price": (db.get_catalog_product(int(draft["interest_product_id"])) or {}).get("price")
+                    if draft.get("interest_product_id") else None,
+                }
     size = draft.get("fit_size")
     draft["interest_product_id"] = top.get("product_id")
     draft["interest_product_name"] = top.get("name")
@@ -2908,6 +2934,18 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
     draft_early = draft_ops.reconcile_and_save(
         conv["id"], draft_early, history, inbound_text=text
     )
+    # Ціна / сітка — до повторного «розмір уже перевірили»
+    price_ask_early = re.search(
+        r"(?:яка|яку|скільки|какая|какой).{0,20}(?:цін|цен|кошту|акці)|вартіст|"
+        r"(?:ціна|цена|ценам)\b|скок\w*\s*(?:цін|цен|сто\w*)|"
+        r"поч[её]м|по\s*ч[её]м",
+        text or "",
+        re.I,
+    )
+    chart_ask_early = bool(
+        retail.classify_intent(text) == "size_chart"
+        or re.search(r"розмірн\w*\s+сітк|сітк\w*\s+розмір|таблиц\w*\s+розмір|сітку\b", text or "", re.I)
+    )
 
     # «Коли пошиєте 64–66 / 5XL?» — OOR, не просити зріст знову
     big_q = sizing.oversized_size_question(text or "")
@@ -2993,6 +3031,8 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
     size_pref_early = inventory.extract_size_preference(text or "")
     if (
         size_pref_early
+        and not price_ask_early
+        and not chart_ask_early
         and not retail.is_size_exchange(text or "")
         and not sizing.letter_out_of_range(size_pref_early)
     ):
@@ -3061,11 +3101,13 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
             for m in list(reversed(history or []))[:12]:
                 blob = m.get("text") or ""
                 pick = draft_ops._resolve_from_page_echo(blob)
-                if not pick and _PRODUCT_MENTION.search(blob):
+                if not pick:
+                    pick = draft_ops._resolve_named_from_text(blob)
+                if not pick and inventory.detected_model_keys(blob):
                     found = inventory.resolve_products(blob, limit=5)
                     rows = found.get("products") or []
                     if rows:
-                        pick = inventory.pick_best_product(blob, rows) or rows[0]
+                        pick = inventory.pick_best_product(blob, rows)
                 if not pick:
                     continue
                 if draft_ops.should_upgrade_interest(
@@ -3130,6 +3172,10 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
             if not old and draft_early.get("interest_product_id"):
                 prod_old = db.get_catalog_product(int(draft_early["interest_product_id"])) or {}
                 old = prod_old.get("old_price")
+                if prod_old.get("name"):
+                    name = prod_old.get("name") or name
+                if prod_old.get("price") is not None:
+                    price = prod_old.get("price")
             if old and int(old) > int(price):
                 head = f"{name} зараз {price} грн замість {old} — це вже зі знижкою."
             else:
@@ -3141,7 +3187,15 @@ async def reply(conv: dict, text: str, history: list[dict], inbound_mid: str | N
             else:
                 # Meta вже питала зріст — не дублювати довгим CTA
                 tail = ""
-            await _send_customer_message(conv, f"{head}{tail}".strip())
+            body = f"{head}{tail}".strip()
+            if chart_ask_early:
+                from . import size_charts
+                chart = size_charts.find_chart(str(name or ""))
+                if chart:
+                    body = body + "\n\n" + size_charts.format_chart_for_client(
+                        chart, draft_early.get("fit_size")
+                    )
+            await _send_customer_message(conv, body)
             return {"handled": True}
 
     # Розмірна сітка / обхвати — одразу таблиця, не «напишіть зріст»

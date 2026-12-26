@@ -487,16 +487,17 @@ def absorb_page_echo(conv_id: int, text: str) -> dict:
     try:
         from . import draft_ops, inventory
 
-        if m:
-            token = m.group(0)
-            # резолв саме за токеном моделі, не за всім текстом («куртка» тягнула Softshell замість WOLFHART)
+        # Повний текст реклами: «ALPHA Softshell» ≠ токен «ALPHA», «зимова куртка» ≠ Softshell
+        pick = draft_ops._resolve_from_page_echo(t)
+        if not pick and m:
+            keys = inventory.detected_model_keys(t)
+            token = keys[0] if keys else m.group(0)
             found = inventory.resolve_products(token, limit=5)
             rows = found.get("products") or []
-            pick = inventory.pick_best_product(token, rows) if rows else None
+            pick = inventory.pick_best_product(t, rows) if rows else None
             if not pick and rows:
-                pick = rows[0]
-        elif is_automated_page_echo(t) or draft.get("meta_asked_size"):
-            # Фліс / худі без wolfhart-токена — з повного тексту реклами
+                pick = inventory.pick_best_product(token, rows) or rows[0]
+        elif not pick and (is_automated_page_echo(t) or draft.get("meta_asked_size")):
             pick = draft_ops._resolve_from_page_echo(t)
 
         cur_name = draft_ops._draft_product_label(draft)

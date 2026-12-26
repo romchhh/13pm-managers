@@ -323,3 +323,66 @@ async def test_ai_compare_from_context_not_phrase_list(dry_conv, monkeypatch):
     reply = c.last_bot().lower()
     assert "bravo" in reply or "браво" in reply, c.last_bot()
     assert "alpha" in reply or "альф" in reply, c.last_bot()
+
+
+@pytest.mark.asyncio
+async def test_alpha_softshell_price_not_plain_alpha(dry_conv):
+    """Патерн: реклама ALPHA Softshell → ціна Softshell, не 1999 звичайних ALPHA."""
+    from app import db
+
+    c = dry_conv
+    db.add_message(
+        c.id,
+        "out",
+        "page",
+        "Вітаю, Сергей! 👋 Новинка від бренду 13PM. Штани ALPHA Softshell [ на флісі ]\n"
+        "Підкажіть свій зріст і вагу — підберу ідеальний розмір за 30 секунд",
+    )
+    await c.turn("Рост 175 вес 75\n🟩 Продажи  крісмас сейл  Альфа софтшел_Group_1_Image")
+    await c.turn("Цена")
+    reply = c.last_bot()
+    assert "1999" not in reply, reply
+    assert "2499" in reply or "softshell" in reply.lower() or "софтшел" in reply.lower(), reply
+    name = (c.draft().get("interest_product_name") or "").lower()
+    assert "softshell" in name, c.draft()
+
+
+@pytest.mark.asyncio
+async def test_winter_jacket_price_is_wolfhart_not_softshell(dry_conv):
+    """Патерн: зимова куртка WOLFHART → ціна WOLFHART, не куртка Softshell 2999."""
+    from app import db
+
+    c = dry_conv
+    db.add_message(
+        c.id,
+        "out",
+        "page",
+        "Вітаю, Max! 👋 Новинка від бренду 13PM. зимова куртка WOLFHART\n"
+        "Щоб правильно підібрати розмір, напишіть, будь ласка, ваш зріст і вагу",
+    )
+    await c.turn("яка ціна?\n🟩 Продажи  крісмас сейл  Зимова куртка")
+    reply = c.last_bot().upper()
+    assert "WOLFHART" in reply, c.last_bot()
+    assert "2999" not in c.last_bot(), c.last_bot()
+    assert "4999" in c.last_bot() or "WOLFHART" in reply
+
+
+@pytest.mark.asyncio
+async def test_price_and_size_chart_not_stock_reconfirm(dry_conv):
+    """Патерн: «ціна і розмірна сітка» після підбору — ціна, не «вже перевірили»."""
+    from app import db
+
+    c = dry_conv
+    db.add_message(
+        c.id,
+        "out",
+        "page",
+        "Вітаю! Новинка від бренду 13PM. Штани ALPHA Softshell [ на флісі ]\n"
+        "Підкажіть свій зріст і вагу",
+    )
+    await c.turn("195 ріст, вага 85\n🟩 Продажи  крісмас сейл  Альфа софтшел_Group_1_Image")
+    await c.turn("Яка ціна і розмірну сітку")
+    reply = c.last_bot().lower()
+    assert "вже перевірили" not in reply, c.last_bot()
+    assert "грн" in reply, c.last_bot()
+    assert "1999" not in reply, c.last_bot()

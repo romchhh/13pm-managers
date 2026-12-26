@@ -442,7 +442,35 @@ def detected_model_keys(text: str) -> list[str]:
                 continue
             if key not in found:
                 found.append(key)
+    # Рекламний ярлик «Зимова куртка» у цього магазину = WOLFHART, не куртка Softshell.
+    # Явний Softshell у тексті лишає jacket Softshell.
+    if (
+        re.search(r"зимов\w*\s+куртк", low)
+        and "softshell" not in found
+        and "wolfhart" not in found
+        and "alpha softshell" not in found
+    ):
+        found.insert(0, "wolfhart")
     return found
+
+
+def sku_line(text: str | None) -> str | None:
+    """Лінійка SKU: alpha_softshell ≠ alpha; wolfhart ≠ jacket_softshell."""
+    keys = detected_model_keys(text or "")
+    if not keys:
+        low = _fold_model_text(text or "")
+        if "softshell" in low and "курт" in low:
+            return "jacket_softshell"
+        return None
+    key = keys[0]
+    if key == "softshell":
+        return "jacket_softshell"
+    return key.replace(" ", "_")
+
+
+def same_sku_line(a: str | None, b: str | None) -> bool:
+    la, lb = sku_line(a), sku_line(b)
+    return bool(la and lb and la == lb)
 
 
 def _color_tokens(query: str) -> set[str]:
@@ -554,6 +582,15 @@ def resolve_products(query: str, limit: int = 6) -> dict:
     ):
         return {"ok": False, "error": "Немає назви моделі", "products": [], "say": ""}
     products = db.search_catalog_text(q, limit * 2)
+    # Ярлик на кшталт «Зимова куртка» / «Альфа софтшел» шукаємо ще й за канонічною моделлю
+    models = detected_model_keys(q)
+    if models:
+        extra = db.search_catalog_text(models[0].replace("_", " "), limit * 2)
+        seen = {p.get("id") for p in products}
+        for row in extra:
+            if row.get("id") not in seen:
+                products.append(row)
+                seen.add(row.get("id"))
     # Пошук уже відсортований. Додатковий rank за довжиною назви піднімав не той товар.
     ordered = []
     for index, product in enumerate(products):
@@ -561,11 +598,12 @@ def resolve_products(query: str, limit: int = 6) -> dict:
         kit = "комплект" in name and "комплект" not in q.lower()
         ordered.append((1 if kit else 0, index, product))
     ordered.sort()
-    cards = [enrich_product_card(product) for _, _, product in ordered[:limit]]
+    cards = [enrich_product_card(product) for _, _, product in ordered[: max(limit, 8)]]
     # Точна модель з запиту — першою (Alpha / Softshell / WOLFHART…)
     best = pick_best_product(q, cards)
     if best and cards and best is not cards[0]:
         cards = [best] + [c for c in cards if c.get("product_id") != best.get("product_id")]
+    cards = cards[:limit]
     return {
         "ok": bool(cards),
         "products": cards,

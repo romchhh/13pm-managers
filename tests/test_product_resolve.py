@@ -11,6 +11,36 @@ def test_alpha_not_softshell():
         assert "softshell" not in name, f"{q!r} → {rows[0].get('name')}"
 
 
+def test_ad_label_alpha_softshell_not_plain_alpha():
+    for q in (
+        "Альфа софтшел",
+        "🟩 Продажи  крісмас сейл  Альфа софтшел_Group_1_Image",
+        "Штани ALPHA Softshell [ на флісі ]",
+    ):
+        rows = inventory.resolve_products(q, limit=5).get("products") or []
+        pick = inventory.pick_best_product(q, rows)
+        assert pick, q
+        name = (pick.get("name") or "").lower()
+        assert "softshell" in name and "alpha" in name, (q, pick.get("name"))
+        assert pick.get("price") == 2499
+
+
+def test_winter_jacket_label_is_wolfhart_not_softshell():
+    for q in (
+        "Зимова куртка",
+        "яка ціна? 🟩 Продажи  крісмас сейл  Зимова куртка",
+        "зимова куртка WOLFHART",
+    ):
+        keys = inventory.detected_model_keys(q)
+        assert "wolfhart" in keys, (q, keys)
+        rows = inventory.resolve_products(q, limit=5).get("products") or []
+        pick = inventory.pick_best_product(q, rows)
+        assert pick, q
+        name = (pick.get("name") or "").upper()
+        assert "WOLFHART" in name, (q, pick.get("name"))
+        assert "SOFTSHELL" not in name
+
+
 def test_alpha_softshell_when_asked():
     rows = inventory.resolve_products("alpha softshell", limit=5).get("products") or []
     assert rows

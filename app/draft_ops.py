@@ -24,7 +24,7 @@ _MODEL_SCORE = (
     (re.compile(r"delta|дельта", re.I), 90),
     (re.compile(r"zulu|зулу", re.I), 90),
     (re.compile(r"charlie", re.I), 90),
-    (re.compile(r"alpha\s*softshell|альф\w*\s*soft", re.I), 80),
+    (re.compile(r"alpha\s*softshell|альф\w*\s*soft|альф\w*\s*софт", re.I), 80),
     (re.compile(r"\balpha\b|альф\w*", re.I), 70),
     (re.compile(r"флісов\w*\s+кофт|кофта\s+(?:blue|дснс)|дснс", re.I), 60),
     (re.compile(r"худі|hoodie|\bnorth\b", re.I), 55),
@@ -34,7 +34,7 @@ _MODEL_SCORE = (
 )
 _SPECIFIC_MODEL = re.compile(
     r"wolfhart|вольфхарт|\bwolf\b|bravo|браво|delta|дельта|"
-    r"zulu|зулу|charlie|alpha|альф\w*",
+    r"zulu|зулу|charlie|alpha|альф\w*|зимов\w*\s+куртк",
     re.I,
 )
 _GENERIC_SOFTSHELL = re.compile(r"softshell|софтшел|13pm\s*soft", re.I)
@@ -229,7 +229,10 @@ def apply_product_pick(draft: dict | None, pick: dict, *, size: str | None = Non
 
 
 def _resolve_named_from_text(blob: str) -> dict | None:
-    if not blob or not _SPECIFIC_MODEL.search(blob):
+    if not blob:
+        return None
+    keys = inventory.detected_model_keys(blob)
+    if not keys and not _SPECIFIC_MODEL.search(blob):
         return None
     if _CATEGORY_ONLY.match(blob.strip()):
         return None
@@ -240,7 +243,9 @@ def _resolve_named_from_text(blob: str) -> dict | None:
     pick = inventory.pick_best_product(blob, rows) or rows[0]
     if product_score(pick.get("name") or "") < 70:
         # Не піднімати generic Softshell з «куртка»
-        if not _SPECIFIC_MODEL.search(blob):
+        if not keys and not _SPECIFIC_MODEL.search(blob):
+            return None
+        if inventory.sku_line(pick.get("name") or "") == "jacket_softshell" and "softshell" not in keys:
             return None
     return pick
 
@@ -302,10 +307,18 @@ def should_upgrade_interest(
     if not cur:
         return True
     if new_sc > cur_sc:
-        # ALPHA (70) → ALPHA Softshell (80) без нової реклами — не чіпати;
-        # WOLFHART (100) → Softshell (35) / кепка — так
+        # ALPHA (70) → ALPHA Softshell (80) без нової реклами — не чіпати
         if cur_sc >= 70 and (new_sc - cur_sc) < 20 and not from_ad:
             return False
+        return True
+    # Інша лінійка з нової реклами (WOLFHART після Softshell / Softshell-штани після ALPHA)
+    if (
+        from_ad
+        and inventory.sku_line(cur)
+        and inventory.sku_line(new_name)
+        and not inventory.same_sku_line(cur, new_name)
+        and new_sc >= 70
+    ):
         return True
     # Кепка / порожньо ← фліс або інший SKU з реклами (навіть якщо score близький)
     if is_weak_interest(cur) and new_sc >= 50:
@@ -396,8 +409,16 @@ def absorb_product_mention(draft: dict | None, text: str) -> dict:
         if d.get("items")
         else None
     ) or d.get("interest_product_name") or ""
-    # Не даунгрейдити іменовану модель до слабшої
+    # Не даунгрейдити іменовану модель до слабшої / сусідньої лінійки
     if d.get("interest_product_id") and product_score(pick.get("name")) < product_score(cur):
+        return d
+    if (
+        d.get("interest_product_id")
+        and inventory.sku_line(cur)
+        and inventory.sku_line(pick.get("name") or "")
+        and not inventory.same_sku_line(cur, pick.get("name") or "")
+        and product_score(pick.get("name")) <= product_score(cur)
+    ):
         return d
     return apply_product_pick(d, pick)
 
@@ -561,9 +582,10 @@ def reconcile_draft(
     # (січневий WOLFHART не має перебивати вчорашні штани ALPHA).
     latest = latest_inbound_named_product(history, inbound_text)
     if latest:
-        cur_models = set(inventory.detected_model_keys(_draft_product_label(d)))
-        new_models = set(inventory.detected_model_keys(latest.get("name") or ""))
-        if cur_models and new_models and cur_models.isdisjoint(new_models):
+        cur_label = _draft_product_label(d)
+        cur_line = inventory.sku_line(cur_label)
+        new_line = inventory.sku_line(latest.get("name") or "")
+        if cur_line and new_line and cur_line != new_line:
             d = apply_product_pick(d, latest, size=d.get("fit_size"))
         elif not d.get("interest_product_id") and not d.get("items"):
             d = apply_product_pick(d, latest, size=d.get("fit_size"))

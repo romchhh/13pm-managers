@@ -158,6 +158,25 @@ def test_absorb_page_echo_upgrades_stale_cap(monkeypatch):
     assert out.get("meta_asked_size") is True
 
 
+def test_absorb_alpha_softshell_welcome_not_plain_alpha(monkeypatch):
+    from app import automation
+
+    saved = {}
+    monkeypatch.setattr("app.automation.db.get_draft", lambda _cid: {})
+    monkeypatch.setattr(
+        "app.automation.db.save_draft",
+        lambda _cid, d: saved.update(d) or d,
+    )
+    welcome = (
+        "Вітаю, Сергей! 👋 Новинка від бренду 13PM. Штани ALPHA Softshell [ на флісі ]\n"
+        "Підкажіть свій зріст і вагу — підберу ідеальний розмір за 30 секунд"
+    )
+    out = automation.absorb_page_echo(1, welcome)
+    name = (out.get("interest_product_name") or saved.get("interest_product_name") or "").lower()
+    assert "softshell" in name
+    assert "олива" not in name
+
+
 def test_softshell_not_overwritten_by_old_wolfhart_in_history():
     """Свідомий Softshell не має відкочуватись до старої реклами WOLFHART у історії."""
     history = [
@@ -193,8 +212,54 @@ def test_alpha_pants_not_bumped_to_softshell_by_bot_card():
     name = (healed.get("interest_product_name") or "").upper()
     assert "ALPHA" in name
     # без маркера реклами — лишаємо звичайні ALPHA
-    assert "SOFTSHELL" not in name or draft_ops.should_upgrade_interest(
-        "Штани ALPHA — Олива",
-        {"product_id": 7, "name": "Штани ALPHA Softshell — утеплена модель"},
-        from_ad=False,
-    ) is False
+    assert "SOFTSHELL" not in name
+
+
+def test_alpha_softshell_ad_not_downgraded_to_plain_alpha():
+    """Чат 3124/3262: реклама ALPHA Softshell не має стати звичайними ALPHA 1999."""
+    history = [
+        {"direction": "in", "text": "🟩 Продажи  крісмас сейл  Альфа софтшел_Group_1_Image OPEN_THREAD"},
+        {
+            "direction": "out",
+            "sender": "page",
+            "text": "Вітаю! Новинка від бренду 13PM. Штани ALPHA Softshell [ на флісі ]\nПідкажіть зріст і вагу",
+        },
+        {"direction": "in", "text": "Рост 175 вес 75\n🟩 Продажи  крісмас сейл  Альфа софтшел_Group_1_Image"},
+        {"direction": "in", "text": "Цена"},
+    ]
+    dirty = {
+        "interest_product_id": 21,
+        "interest_product_name": "Штани ALPHA — Олива",
+        "color_pref": "олива",
+        "fit_size": "M",
+        "items": [{"product_id": 21, "name": "Штани ALPHA — Олива", "price": 1999, "size": "M"}],
+    }
+    healed = draft_ops.reconcile_draft(dirty, history, inbound_text="Цена")
+    name = (healed.get("interest_product_name") or "").lower()
+    assert "softshell" in name
+    item = (healed.get("items") or [{}])[0]
+    assert "softshell" in (item.get("name") or "").lower()
+    assert item.get("price") == 2499 or healed.get("interest_product_id") in (62, 66)
+
+
+def test_winter_jacket_ad_heals_softshell_jacket():
+    """Чат 3191: «Зимова куртка» + welcome WOLFHART не має лишати куртку Softshell."""
+    history = [
+        {"direction": "in", "text": "🟩 Продажи  крісмас сейл  Зимова куртка OPEN_THREAD"},
+        {
+            "direction": "out",
+            "sender": "page",
+            "text": WOLFHART_WELCOME,
+        },
+        {"direction": "in", "text": "яка ціна? | 🟩 Продажи  крісмас сейл  Зимова куртка"},
+    ]
+    dirty = {
+        "interest_product_id": 71,
+        "interest_product_name": "Куртка 13PM SOFTSHELL",
+    }
+    healed = draft_ops.reconcile_draft(
+        dirty, history, inbound_text="яка ціна? | 🟩 Продажи  крісмас сейл  Зимова куртка"
+    )
+    name = (healed.get("interest_product_name") or "").upper()
+    assert "WOLFHART" in name
+    assert "SOFTSHELL" not in name

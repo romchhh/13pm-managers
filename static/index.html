@@ -2212,7 +2212,7 @@ function renderAnalytics(data) {
 
   el.innerHTML = `
     <h1 class="dash-title">Аналітика 13pm</h1>
-    <p class="dash-lead">Огляд інбоксу магазину 13pm за останні ${data.days} днів — розмови, повідомлення та робота бота.</p>
+    <p class="dash-lead">Огляд інбоксу магазину 13pm за останні ${data.days} днів — розмови, повідомлення, замовлення бота та робота агента.</p>
     <div class="dash-toolbar" id="statsDays">
       <button type="button" data-d="7" class="${state.statsDays === 7 ? 'on' : ''}">7 днів</button>
       <button type="button" data-d="30" class="${state.statsDays === 30 ? 'on' : ''}">30 днів</button>
@@ -2249,6 +2249,24 @@ function renderAnalytics(data) {
         <div class="kpi-label">Автоматизація</div>
         <div class="kpi-value">${k.auto_share}%</div>
         <div class="kpi-sub">${fmtN(k.bot_replies)} відповідей бота</div>
+      </div>
+    </div>
+
+    <div class="kpi-grid">
+      <div class="kpi accent">
+        <div class="kpi-label">Закриті замовлення</div>
+        <div class="kpi-value">${fmtN(k.orders_closed)}</div>
+        <div class="kpi-sub">${fmtN(k.orders_recap)} зведень · ${fmtN(k.orders_confirmed)} підтверджень</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">Додано в CRM</div>
+        <div class="kpi-value">${fmtN(k.crm_added)}</div>
+        <div class="kpi-sub">замовлення, які агент передав у CRM</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">Прийняті оплати</div>
+        <div class="kpi-value">${fmtN(k.payments_accepted)}</div>
+        <div class="kpi-sub">${fmtN(k.payment_choices)} обрали спосіб оплати</div>
       </div>
     </div>
 
@@ -2317,12 +2335,12 @@ function renderAnalytics(data) {
           </div>
         </div>
         <div class="panel">
-          <h2>Якість</h2>
+          <h2>Замовлення бота</h2>
           <div class="stat-list">
-            <div class="stat-item"><span>Не вдалось надіслати</span><b>${fmtN(k.failed)}</b></div>
-            <div class="stat-item"><span>Автоматизація</span><b>${k.auto_share}%</b></div>
-            <div class="stat-item"><span>Активні / 7 днів</span><b>${fmtN(k.active_week)}</b></div>
-            <div class="stat-item"><span>Нові / сьогодні</span><b>${fmtN(k.new_today)}</b></div>
+            <div class="stat-item"><span>Закриті замовлення</span><b>${fmtN(k.orders_closed)}</b></div>
+            <div class="stat-item"><span>Додано в CRM</span><b>${fmtN(k.crm_added)}</b></div>
+            <div class="stat-item"><span>Прийняті оплати</span><b>${fmtN(k.payments_accepted)}</b></div>
+            <div class="stat-item"><span>Обрано оплату</span><b>${fmtN(k.payment_choices)}</b></div>
           </div>
         </div>
       </div>
